@@ -19,6 +19,8 @@ import httpx
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 
+from usage import UsageMeter, audio_seconds
+
 SARVAM_URL = os.getenv("SARVAM_URL", "https://api.sarvam.ai/speech-to-text")
 DEFAULT_MODEL = os.getenv("SARVAM_MODEL", "saaras:v3")
 SARVAM_API_KEY = os.getenv("SARVAM_API_KEY", "")
@@ -34,6 +36,7 @@ LANG = {
 SARVAM_CODES = set(LANG.values()) | {"unknown", "kok-IN", "sat-IN", "mni-IN", "brx-IN", "mai-IN", "doi-IN"}
 
 app = FastAPI(title="sarvam-stt-proxy")
+meter = UsageMeter()
 
 
 def _sarvam_lang(lang: Optional[str]) -> str:
@@ -59,6 +62,15 @@ def health():
     return {"status": "ok"}
 
 
+@app.get("/usage")
+def usage(authorization: Optional[str] = Header(None)):
+    """Audio seconds sent so far: total, and per session (or per X-Meeting-Id). Same token as transcription."""
+    bearer = (authorization or "").removeprefix("Bearer ").strip()
+    if not PROXY_TOKEN or not hmac.compare_digest(bearer, PROXY_TOKEN):
+        raise HTTPException(401, "invalid token")
+    return meter.summary()
+
+
 @app.post("/v1/audio/transcriptions")
 async def transcribe(
     file: UploadFile = File(...),
@@ -66,9 +78,18 @@ async def transcribe(
     language: Optional[str] = Form(None),
     response_format: str = Form("verbose_json"),
     authorization: Optional[str] = Header(None),
+    x_meeting_id: Optional[str] = Header(None),
 ):
     key = _check_caller(authorization)
     audio = await file.read()
+    # Cost is billed on audio SENT, so count it here, before the upstream call, whatever its outcome.
+    sec = audio_seconds(audio)
+    acct = meter.record(sec, x_meeting_id)
+    print(
+        f"[usage] audio_s={'unknown' if sec is None else round(sec, 2)} {acct['key']}: "
+        f"{acct['requests']} req, {round(acct['audio_seconds'], 1)} s | total {round(meter.total_seconds, 1)} s",
+        flush=True,
+    )
     sarvam_model = model if model.startswith("saaras") else DEFAULT_MODEL
 
     async with httpx.AsyncClient(timeout=60) as client:
@@ -107,8 +128,7 @@ async def transcribe(
     lang_code = d.get("language_code") or ""
     print(
         f"[sarvam] in_bytes={len(audio)} asked_lang={language} -> lang={lang_code} "
-        f"text_len={len(text)} has_ts={bool(words)} segs={len(segments)} dur={duration} "
-        f"text={text[:60]!r}",
+        f"text_len={len(text)} has_ts={bool(words)} segs={len(segments)} dur={duration}",
         flush=True,
     )
     out = {

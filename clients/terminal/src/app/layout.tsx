@@ -34,9 +34,11 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       <head>
         {canvas && <meta name={CANVAS_ORIGIN_META} content={canvas} />}
         {/* first: <style> elements scripts create carry this response's nonce (style-src-elem) */}
-        {nonce && <script nonce={nonce} dangerouslySetInnerHTML={{ __html: styleNonceBootstrap(nonce) }} />}
+        {/* suppressHydrationWarning: browsers hide a script's nonce from the DOM once it has run, so the
+            client always reads nonce="" against the server's value; the attribute is not a React concern */}
+        {nonce && <script nonce={nonce} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: styleNonceBootstrap(nonce) }} />}
         {/* apply the saved theme before first paint so day mode doesn't flash dark on reload */}
-        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: `try{if(localStorage.getItem('vexa.terminal.theme')==='light')document.documentElement.setAttribute('data-theme','light')}catch(e){}` }} />
+        <script nonce={nonce} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: `try{if(localStorage.getItem('vexa.terminal.theme')==='light')document.documentElement.setAttribute('data-theme','light')}catch(e){}` }} />
       </head>
       <body>
         {children}

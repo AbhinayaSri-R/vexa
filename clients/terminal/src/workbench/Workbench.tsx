@@ -19,6 +19,7 @@ import { CommandPalette } from "./CommandPalette";
 import { OpsNotice } from "./OpsNotice";
 import { registry } from "../contributions";
 import { Icon } from "../ui-kit";
+import { MeetingsHubLink } from "../minutes/MeetingsHubLink";
 import { updatesBadge, markUpdatesSeen, updatesSeenTs } from "../surfaces/updatesBadge";
 import { readActiveSet, readWorkspaceGit } from "../data/workspaceApi";
 import { ContextMenu, copyText } from "../ui-kit/ContextMenu";
@@ -199,6 +200,8 @@ function LeftPane() {
             )}
           </button>
         ))}
+        {/* the Meetings hub: a full page of its own (feed + per-meeting Copilot), not a tab of this workbench */}
+        <MeetingsHubLink style={seg(false)}><Icon name="cal" size={13} />Meetings hub ↗</MeetingsHubLink>
       </div>
       <div style={{ flex: 1, overflowY: "auto", minHeight: 0 }}>{Comp && <Comp />}</div>
       <UserProfile />

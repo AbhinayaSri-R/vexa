@@ -1,0 +1,36 @@
+# The post-meeting worker (core/meetings/services/postprocess): a title, summary, key points, action items,
+# decisions and a follow-up suggestion for every completed meeting, stored in its own table.
+#
+# Layered over the stack; builds from this checkout, so nothing is pulled:
+#   docker compose -p vexa-v012 -f docker-compose.yml -f docker-compose.ui-dev.yml -f docker-compose.postprocess.yml up -d --build postprocess
+#
+# Needs POSTPROCESS_TOKEN in .env (the terminal and the worker share it):
+#   echo "POSTPROCESS_TOKEN=$(openssl rand -hex 32)" >> .env
+#
+# The model comes from the same settings the rest of the stack uses (VEXA_LLM_*), handed over as
+# SUMMARY_LLM_*; set SUMMARY_LLM_* in .env to use a different one for summaries.
+services:
+  postprocess:
+    build: ../../core/meetings/services/postprocess
+    image: vexa-postprocess:dev
+    restart: unless-stopped
+    environment:
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_NAME=${DB_NAME:-vexa}
+      - DB_USER=${DB_USER:-postgres}
+      - DB_PASSWORD=${DB_PASSWORD:-}
+      - POSTPROCESS_TOKEN=${POSTPROCESS_TOKEN:?add POSTPROCESS_TOKEN to .env (openssl rand -hex 32)}
+      - SUMMARY_LLM_BASE_URL=${SUMMARY_LLM_BASE_URL:-${VEXA_LLM_BASE_URL:-}}
+      - SUMMARY_LLM_API_KEY=${SUMMARY_LLM_API_KEY:-${VEXA_LLM_API_KEY:-}}
+      - SUMMARY_LLM_MODEL=${SUMMARY_LLM_MODEL:-${VEXA_LLM_MODEL:-}}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [vexa]
+
+  # the terminal asks the worker for results; it presents the same token
+  terminal:
+    environment:
+      - POSTPROCESS_URL=http://postprocess:8110
+      - POSTPROCESS_TOKEN=${POSTPROCESS_TOKEN:-}

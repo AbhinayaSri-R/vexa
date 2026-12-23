@@ -13,6 +13,10 @@ export interface MeetingMock {
   session_uid?: string;       // set on a LIVE-backend meeting → the tab subscribes to the real Stream
   native_id?: string;         // the native Meet code (real meetings) — used to stop / re-send the bot
   has_recording?: boolean;    // a past meeting with a recording (opens the recorded view)
+  // transcript segments the bot captured (data.segments_captured). meeting-api drops `recordings` from
+  // list rows, so has_recording is false for every listed row; this count is what a list row CAN know.
+  // undefined = the row carries no count (unknown), which is not the same as 0 (captured nothing).
+  segments_captured?: number;
   title: string;
   when: string;
   status: "live" | "past";

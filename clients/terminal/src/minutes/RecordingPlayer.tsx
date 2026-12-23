@@ -19,11 +19,14 @@ export function playbackTime(seconds: number): string {
 /** One compact row: play/pause, time, a scrubber that takes the remaining width, then `actions`
  *  (the download). No mute: the system volume covers it. Streaming WebM can report Infinity; the
  *  recording metadata supplies the finite fallback. `hint` rides on the play button's tooltip. */
-export function RecordingPlayer({ src, duration, onError, meetingId, originMs, hint, actions }: { meetingId?: string; originMs?: number; src: string; duration?: number | null; onError: () => void; hint?: string; actions?: ReactNode }) {
+export function RecordingPlayer({ src, duration, onError, meetingId, originMs, hint, actions, speeds }: { meetingId?: string; originMs?: number; src: string; duration?: number | null; onError: () => void; hint?: string; actions?: ReactNode; speeds?: readonly number[] }) {
   const ref = useRef<HTMLAudioElement>(null);
   const [nativeDuration, setNativeDuration] = useState<number | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [playing, setPlaying] = useState(false);
+  // Optional playback speed (the detail view passes `speeds`; every other caller gets 1x and no control).
+  const [rate, setRate] = useState(1);
+  useEffect(() => { if (ref.current) ref.current.playbackRate = rate; }, [rate, src]);
   const controller = useRef<ReturnType<typeof registerPlayback> | null>(null);
   const errorRef = useRef(onError); errorRef.current = onError;
   useEffect(() => {
@@ -54,7 +57,7 @@ export function RecordingPlayer({ src, duration, onError, meetingId, originMs, h
   return <div role="group" aria-label="Recording player" className="vx-media-row" style={{ color: "var(--t2)", fontSize: 12 }}>
     <audio ref={ref} aria-label="Meeting audio" preload="metadata" src={src}
       onDurationChange={e => setNativeDuration(finiteDuration(e.currentTarget.duration))}
-      onLoadedMetadata={e => setNativeDuration(finiteDuration(e.currentTarget.duration))}
+      onLoadedMetadata={e => { setNativeDuration(finiteDuration(e.currentTarget.duration)); e.currentTarget.playbackRate = rate; }}
       onTimeUpdate={e => { setElapsed(e.currentTarget.currentTime); controller.current?.update(e.currentTarget.currentTime); }}
       onSeeked={e => { setElapsed(e.currentTarget.currentTime); controller.current?.update(e.currentTarget.currentTime); }}
       onPlay={e => { setPlaying(true); controller.current?.update(e.currentTarget.currentTime, true); controller.current?.playing(true); }} onPause={() => { setPlaying(false); controller.current?.playing(false); }} onEnded={() => { setPlaying(false); controller.current?.playing(false); }} onError={onError} />
@@ -65,6 +68,12 @@ export function RecordingPlayer({ src, duration, onError, meetingId, originMs, h
     <input type="range" aria-label="Seek recording" min={0} max={total ?? 0} step={0.1} value={total ? Math.min(elapsed, total) : 0} disabled={!total}
       title={hint}
       onChange={e => { const value = Number(e.target.value); if (ref.current && total) { ref.current.currentTime = Math.min(total, Math.max(0, value)); setElapsed(value); controller.current?.update(value, true); } }} />
+    {speeds && speeds.length > 0 && (
+      <select aria-label="Playback speed" title="Playback speed" value={rate} onChange={e => setRate(Number(e.target.value))}
+        style={{ flex: "none", background: "var(--panel2)", color: "var(--t2)", border: "1px solid var(--line)", borderRadius: 6, fontSize: 12, padding: "2px 4px" }}>
+        {speeds.map(s => <option key={s} value={s}>{s}x</option>)}
+      </select>
+    )}
     {actions}
   </div>;
 }

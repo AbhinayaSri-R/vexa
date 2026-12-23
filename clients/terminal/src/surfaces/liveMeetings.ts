@@ -39,6 +39,8 @@ export interface MeetingRowDTO {
     auto_join_error?: string;
     constructed_meeting_url?: string;
     attendees?: { email: string; name?: string; partstat?: string }[];
+    // how many transcript segments the bot captured; a light key the list DOES carry (unlike `recordings`)
+    segments_captured?: number;
     // stamped by meeting-api when the owner deletes the meeting's transcript and recordings; the
     // row itself is kept as history. Its shape is api.v1's `ArtifactDeletion`
     // (core/gateway/contracts/api.v1), and `artifactsDeleted` below is its one reader here.
@@ -215,6 +217,7 @@ function toMock(d: MeetingRowDTO): MeetingMock {
     created_at: d.created_at ?? undefined,
     platform: d.platform === "google_meet" ? "Google Meet" : d.platform,
     has_recording: !!(d.data?.recordings?.length),
+    segments_captured: typeof d.data?.segments_captured === "number" ? d.data.segments_captured : undefined,
     docs: d.data?.docs ?? [],
     artifacts_deleted: artifactsDeleted(d),
     transcription_language: readMeetingLanguage(d.data?.transcription_language),
@@ -267,7 +270,7 @@ async function snapshotOnce() {
     const seen = new Set<string>();
     const next = (list || []).map(toMock).filter((m) => !seen.has(m.id) && (seen.add(m.id), true));
     const key = (m: MeetingMock[]) => m.map((x) =>
-      `${x.id}|${x.live_status}|${x.has_recording}|${x.artifacts_deleted ? "deleted" : ""}|${x.title_custom ?? ""}|${x.scheduled_at ?? ""}|${x.workspace_id ?? ""}|${x.auto_join ?? ""}|${x.auto_join_error ?? ""}|${x.native_id ?? ""}|${(x.attendees ?? []).map((a) => a.email).join("+")}|${JSON.stringify(x.transcription_language ?? null)}|${x.room ?? ""}`,
+      `${x.id}|${x.live_status}|${x.has_recording}|${x.segments_captured ?? ""}|${x.artifacts_deleted ? "deleted" : ""}|${x.title_custom ?? ""}|${x.scheduled_at ?? ""}|${x.workspace_id ?? ""}|${x.auto_join ?? ""}|${x.auto_join_error ?? ""}|${x.native_id ?? ""}|${(x.attendees ?? []).map((a) => a.email).join("+")}|${JSON.stringify(x.transcription_language ?? null)}|${x.room ?? ""}`,
     ).join(",");
     const wasLoaded = loaded;
     loaded = true;

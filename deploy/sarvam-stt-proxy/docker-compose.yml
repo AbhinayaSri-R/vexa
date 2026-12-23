@@ -7,4 +7,9 @@ services:
       SARVAM_API_KEY: ${SARVAM_API_KEY:?set SARVAM_API_KEY}
       PROXY_TOKEN: ${PROXY_TOKEN:?set PROXY_TOKEN}
       SARVAM_MODEL: ${SARVAM_MODEL:-saaras:v3}
+    volumes:
+      - sarvam-usage:/data
     restart: unless-stopped
+
+volumes:
+  sarvam-usage:

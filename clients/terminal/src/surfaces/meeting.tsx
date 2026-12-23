@@ -17,6 +17,8 @@ import { resolveJoinError, serviceDenialFromError, type ServiceDenialPresentatio
 import { ServiceDenialPanel } from "./ServiceDenialPanel";
 import { useLiveMeetings, useLiveMeetingsConnection, useLiveMeetingsLoaded, liveMeetingsNow, refreshMeetings } from "./liveMeetings";
 import { usePreviewPinTab } from "./previewPinTab";
+import { platformMark, railDuration, railSections } from "./railSections";
+import { displayTitle, usePostprocessTitles } from "./postprocess";
 import { ExportMeetingButton, ImportMeetingButton, exportable } from "./MeetingBundleActions";
 import { defaultBotName } from "./defaultBotName";
 import { parseMeetingInput } from "./meetingId";
@@ -611,12 +613,85 @@ function CalendarSyncButton({ variant = "icon" }: { variant?: "icon" | "row" }) 
   );
 }
 
+// ── The rail's meeting sections: Live · Upcoming · Recorded ───────────────────────────────────
+// Read from the SAME store Today reads (`useLiveMeetings`) and grouped by `meetingPhase`, so one row
+// moves Upcoming → Live → Recorded exactly when it does on the Today page, and both update from the
+// store's live status frames with no refresh. Grouping lives in ./railSections (pure, unit-tested).
+const RECORDED_SHOWN = 15;
+
+function RailHeader({ label, count }: { label: string; count: number }) {
+  return (
+    <div className="t-xs c-3 fw-600" style={{ textTransform: "uppercase", letterSpacing: "0.05em", padding: "10px 8px 2px", display: "flex", gap: 6 }}>
+      <span>{label}</span>{count > 0 && <span className="fw-400">{count}</span>}
+    </div>
+  );
+}
+
+function PlatformBadge({ platform }: { platform: string }) {
+  const p = platformMark(platform);
+  return (
+    <span title={p.name} aria-label={p.name} style={{
+      width: 18, height: 18, flex: "none", borderRadius: 5, display: "flex", alignItems: "center", justifyContent: "center",
+      fontSize: 10, fontWeight: 700, color: `var(${p.token})`, border: `1px solid var(${p.token})`,
+    }}>{p.letter}</span>
+  );
+}
+
+function RecordedRow({ m, title }: { m: MeetingMock; title: string }) {
+  const layout = useService(LayoutServiceId);
+  const open = () => layout.openPreview(meetingTab(m));
+  const start = m.start_time ? new Date(m.start_time) : null;
+  const date = start && Number.isFinite(start.getTime())
+    ? `${start.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${start.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`
+    : "";
+  const sub = [date, railDuration(m)].filter(Boolean).join(" · ");
+  return (
+    <div role="button" tabIndex={0} onClick={open} onDoubleClick={() => layout.openTab(meetingTab(m))}
+      onKeyDown={(e) => { if (e.key === "Enter") open(); }}
+      className="pt-1_5 pr-2 pb-1_5 pl-2 r-md" style={{ cursor: "pointer", display: "flex", alignItems: "center", gap: 8 }}
+      onMouseEnter={(e) => (e.currentTarget.style.background = "var(--panel2)")} onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}>
+      <PlatformBadge platform={m.platform} />
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <div style={{ fontSize: 13, color: "var(--t2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={title}>{title}</div>
+        {sub && <div className="t-xs c-3">{sub}</div>}
+      </div>
+    </div>
+  );
+}
+
+function MeetingsSections({ meetings, loaded }: { meetings: MeetingMock[]; loaded: boolean }) {
+  const [showAll, setShowAll] = useState(false);
+  const { live, upcoming, recorded } = railSections(meetings);
+  const shown = showAll ? recorded : recorded.slice(0, RECORDED_SHOWN);
+  // The stored title (calendar, planned or generated) for the Recorded rows shown. A hook, so it runs
+  // before the early return below.
+  const titles = usePostprocessTitles(shown.map((m) => m.id));
+  // An empty list before the first answer means "unknown", not "no meetings" (the Today page rule).
+  if (!loaded && meetings.length === 0) return <div className="t-xs c-3 pt-2 pr-2 pb-2 pl-2" role="status">Loading meetings…</div>;
+  const hint = (text: string) => <div className="t-xs c-3 pt-0_5 pr-2 pb-1 pl-2">{text}</div>;
+  return (
+    <div className="mt-1">
+      {live.length > 0 && <><RailHeader label="Live" count={live.length} />{live.map((m) => <MeetingRow key={m.id} m={m} />)}</>}
+      <RailHeader label="Upcoming" count={upcoming.length} />
+      {upcoming.length === 0 ? hint("Nothing scheduled") : upcoming.map((m) => <MeetingRow key={m.id} m={m} />)}
+      <RailHeader label="Recorded" count={recorded.length} />
+      {recorded.length === 0 ? hint("No recordings yet") : shown.map((m) => <RecordedRow key={m.id} m={m} title={displayTitle(m, titles[m.id])} />)}
+      {recorded.length > RECORDED_SHOWN && (
+        <button onClick={() => setShowAll((v) => !v)} className="bg-none bd-none pt-1 pr-2 pb-1 pl-2 t-xs c-3" style={{ cursor: "pointer" }}>
+          {showAll ? "Show fewer" : `Show all ${recorded.length}`}
+        </button>
+      )}
+    </div>
+  );
+}
+
 // ── Meetings LIST (left) ─────────────────────────────────────────────────────────
 export function MeetingsList() {
   const layout = useService(LayoutServiceId);
-  // The meeting LIST lives on the Today page (the center) — the sidebar never renders it too
-  // (design-spec §v4 anti-pattern: same list twice). The rail keeps only its ACTIONS + a link to Today.
-  const all = useLiveMeetings();                                   // real meetings (live + past) from agent-api
+  // The rail shows the meetings in three sections (Live · Upcoming · Recorded) from the same store the
+  // Today page reads, plus its ACTIONS. Today still holds the day view (agenda by day, week pager).
+  const all = useLiveMeetings();                                 // real meetings (live + past) from agent-api
+  const allLoaded = useLiveMeetingsLoaded();                       // false = the list has not answered yet
   const autoOpened = useRef(false);
   useEffect(() => {                                                // a live meeting opens itself, once
     const firstLive = all.find((m) => m.status === "live");
@@ -708,11 +783,12 @@ export function MeetingsList() {
         </div>
       </div>
       )}
-      {/* The day itself renders in the center (Today) — the sidebar only links there. */}
+      <MeetingsSections meetings={all} loaded={allLoaded} />
+      {/* The day view (agenda by day, week pager) renders in the center (Today). */}
       <button onClick={() => layout.openTab({ id: "today", title: "Today", kind: "today", params: {} })}
         className="bg-none bd-none pt-2 pr-2 pb-2 pl-2 t-xs c-3 lh-snug" style={{ display: "block", width: "100%", textAlign: "left", cursor: "pointer" }}
         onMouseEnter={(e) => (e.currentTarget.style.color = "var(--t2)")} onMouseLeave={(e) => (e.currentTarget.style.color = "var(--t3)")}>
-        {all.length === 0 ? (minutesOnly() ? "No meetings yet — they arrive by invitation" : "No meetings yet — paste a Meet link above, or open Today →") : "Your meetings are in Today →"}
+        {all.length === 0 && allLoaded ? (minutesOnly() ? "No meetings yet — they arrive by invitation" : "No meetings yet — paste a Meet link above, or open Today →") : "Open Today →"}
       </button>
     </div>
   );

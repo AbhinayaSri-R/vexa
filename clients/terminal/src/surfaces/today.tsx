@@ -18,7 +18,7 @@ import { useService } from "../platform";
 import { LayoutServiceId } from "../platform/layout";
 import { usePreviewPinTab } from "./previewPinTab";
 import type { MeetingMock } from "./meetingModel";
-import { useLiveMeetings, fetchDurableTranscript } from "./liveMeetings";
+import { useLiveMeetings, useLiveMeetingsLoaded, fetchDurableTranscript } from "./liveMeetings";
 import { groupMeetings, type MeetingGroup } from "./meetingGroups";
 import { meetingTab } from "./meeting";
 import { MeetingsOnboarding } from "./meetingsOnboarding";
@@ -214,10 +214,23 @@ function DayRow({ day, isToday, ownTree }: { day: AgendaDay; isToday: boolean; o
   );
 }
 
+/** What a past row knows about its capture. `segments_captured` (a count the meetings list carries) is
+ *  the evidence: a number > 0 is some, exactly 0 is nothing. A row without it falls back to
+ *  `has_recording`; with neither it is unknown, which is not the same as "nothing captured". */
+function captureOf(m: MeetingMock): "some" | "none" | "unknown" {
+  if (typeof m.segments_captured === "number") return m.segments_captured > 0 ? "some" : "none";
+  return m.has_recording ? "some" : "unknown";
+}
+
 function PastLine({ m }: { m: MeetingMock }) {
   const [line, setLine] = useState<string>("");
   useEffect(() => {
     let on = true;
+    // the count is on the row: no transcript fetch needed to say how many lines were captured
+    if (typeof m.segments_captured === "number") {
+      setLine(m.segments_captured > 0 ? `${m.segments_captured} lines` : "");
+      return;
+    }
     if (!m.has_recording) { setLine(""); return; }
     fetchDurableTranscript(m.id)
       .then((t) => {
@@ -226,7 +239,7 @@ function PastLine({ m }: { m: MeetingMock }) {
       })
       .catch(() => {});
     return () => { on = false; };
-  }, [m.id, m.has_recording]);
+  }, [m.id, m.has_recording, m.segments_captured]);
   const dur = (() => {
     if (!m.start_time || !m.end_time) return "";
     const min = Math.round((new Date(m.end_time).getTime() - new Date(m.start_time).getTime()) / 60000);
@@ -242,9 +255,10 @@ function PastRow({ e, reviewedIds }: { e: PastEntry; reviewedIds: Set<string> })
   const layout = useService(LayoutServiceId);
   const open = () => { markReviewed(run.id); layout.openTab(meetingTab(run)); };
   const unreviewed = !reviewedIds.has(run.id);
-  const phrase = run.has_recording
-    ? (unreviewed ? { text: "recap ready", color: "var(--accent)" } : null)
-    : { text: "nothing captured", color: "var(--t3)" };
+  const capture = captureOf(run);
+  const phrase = capture === "some" ? (unreviewed ? { text: "recap ready", color: "var(--accent)" } : null)
+    : capture === "none" ? { text: "nothing captured", color: "var(--t3)" }
+    : null;
   return (
     <div onClick={open}
       className="pt-1_5 pr-2 pb-1_5 pl-2 r-md" style={{ display: "grid", gridTemplateColumns: "auto 1fr auto", alignItems: "center", gap: 10, cursor: "pointer" }}
@@ -269,6 +283,7 @@ function PastRow({ e, reviewedIds }: { e: PastEntry; reviewedIds: Set<string> })
 // ── the tab ───────────────────────────────────────────────────────────────────────────────────
 function TodayView() {
   const meetings = useLiveMeetings();
+  const listLoaded = useLiveMeetingsLoaded();
   const reviewedIds = useReviewed();
   const ownTree = useOwnWorkspaceTree();
   const [weekOffset, setWeekOffset] = useState(0);
@@ -298,7 +313,11 @@ function TodayView() {
           <button aria-label="next week" style={pager} onClick={() => setWeekOffset((v) => Math.min(8, v + 1))}>›</button>
         </div>
 
-        {empty ? (
+        {empty && !listLoaded ? (
+          /* the list has not answered yet: an empty array here means "unknown", not "no meetings", so
+             the onboarding must not flash up and then be replaced by the real list */
+          <div className="mt-3 t-xs c-3" role="status">Loading your meetings…</div>
+        ) : empty ? (
           /* user onboarding, frame 4: three paths (calendar primary / plan / drop bot) */
           <MeetingsOnboarding variant="full" />
         ) : (
