@@ -12,6 +12,7 @@
  *  reads it through `useVoiceNote()`. The browser pieces (microphone, AudioContext, WebSocket, fetch)
  *  are injected, so the framing and the protocol run under test without a browser. */
 import { useSyncExternalStore } from "react";
+import { createStageMeter, pipelineLog } from "../ui-kit/pipelineLog";
 
 /** The window event that opens the recorder in this tab: raised by the empty chat's "Record a voice
  *  note" chip and by the agent's `record_voice_note` tool call (surfaces/toolUiEvents.ts); the shell
@@ -192,10 +193,16 @@ export async function startVoiceNote(deps: VoiceNoteDeps, opts: { speakerName?: 
   let open = false, paused = false, stopping = false;
   let sentSamples = 0;
   let stopped: (() => void) | null = null;
+  // [PIPELINE] logs: first frame, then one aggregated line per second (never per frame).
+  const pid = () => state.nativeId ?? "pending";
+  const pcmMeter = createStageMeter("pcm", pid, () => ({ sampleRate: SAMPLE_RATE }));
+  const sendMeter = createStageMeter("stt_send", pid, () => ({ dest: "voice-note-ws" }));
+  let spoke = false;
   const send = (pcm: Float32Array, tsMs: number) => {
     const frame = encodeAudioFrame(0, tsMs, pcm);
     sentSamples += pcm.length;
-    if (open && ws && ws.readyState === 1) ws.send(frame); else queue.push(frame);
+    pcmMeter.tick(pcm.length, pcm.length * 4);
+    if (open && ws && ws.readyState === 1) { ws.send(frame); sendMeter.tick(pcm.length, frame.byteLength); } else queue.push(frame);
     set({ sentSec: sentSamples / SAMPLE_RATE });
   };
   // A keepalive every 15 s: a paused note sends no audio, and the bot ends a note that goes quiet.
@@ -212,6 +219,7 @@ export async function startVoiceNote(deps: VoiceNoteDeps, opts: { speakerName?: 
     mic = await deps.openMicrophone((chunk) => {
       if (paused || stopping || !resample || !framer) return;
       quietMs = 0;
+      if (!spoke && rms(chunk) > 0.02) { spoke = true; pipelineLog("speech_start", pid(), 0, { level: rms(chunk).toFixed(3) }); }
       set({ level: rms(chunk), ...(state.warning ? { warning: undefined } : {}) });
       framer.push(resample(chunk));
     });
@@ -219,6 +227,7 @@ export async function startVoiceNote(deps: VoiceNoteDeps, opts: { speakerName?: 
     fail("microphone");
     throw new Error(describe("microphone"));
   }
+  pipelineLog("stream_received", pid(), 0, { source: "mic", micSampleRate: mic.sampleRate });
   resample = createResampler(mic.sampleRate);
   framer = createFramer(deps.now(), send);
 
@@ -244,6 +253,7 @@ export async function startVoiceNote(deps: VoiceNoteDeps, opts: { speakerName?: 
     if (quietMs >= NO_AUDIO_WARN_MS && !state.warning) set({ warning: NO_AUDIO_WARNING, level: 0 });
   }, 1_000);
   ws.binaryType = "arraybuffer";
+  let progressN = 0;
   ws.onmessage = (ev) => {
     if (typeof ev.data !== "string") return;
     let msg: { type?: string; received_sec?: number; max_duration_sec?: number; error?: string };
@@ -252,13 +262,17 @@ export async function startVoiceNote(deps: VoiceNoteDeps, opts: { speakerName?: 
       open = true;
       if (readyTimer) clearTimeout(readyTimer); readyTimer = null;
       set({ phase: stopping ? "stopping" : "recording", maxSec: msg.max_duration_sec, receivedSec: msg.received_sec ?? 0 });
+      pipelineLog("stt_send", pid(), 0, { dest: "voice-note-ws", event: "ready", queuedFrames: queue.length });
       while (queue.length && ws && ws.readyState === 1) ws.send(queue.shift() as ArrayBuffer);
       if (!keepalive) keepalive = setInterval(() => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "ping" })); }, 15_000);
       if (stopping) ws?.send(JSON.stringify({ type: "stop" }));
     } else if (msg.type === "progress") {
       set({ receivedSec: msg.received_sec ?? state.receivedSec });
+      progressN++;
+      if (progressN === 1 || progressN % 10 === 0) pipelineLog("stt_response", pid(), progressN, { event: "ack", receivedSec: state.receivedSec, sentSec: state.sentSec.toFixed(1) });
     } else if (msg.type === "stopped") {
       set({ receivedSec: msg.received_sec ?? state.receivedSec });
+      pipelineLog("notes", pid(), 0, { event: "stopped", receivedSec: state.receivedSec, sentSec: state.sentSec.toFixed(1) });
       stopped?.();
     } else if (msg.type === "error" && msg.error) {
       if (msg.error === "max_duration") { clearTimers(); mic?.stop(); active = null; set({ phase: "stopped", level: 0, error: describe(msg.error) }); stopped?.(); }

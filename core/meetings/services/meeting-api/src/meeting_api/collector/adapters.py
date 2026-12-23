@@ -21,6 +21,7 @@ import hashlib
 import json
 import logging
 import os
+import time
 import secrets
 from datetime import datetime, timezone
 from typing import Optional
@@ -180,6 +181,18 @@ def _fill_absolute_times(segments: list, base) -> None:
         elif base is not None:
             s["absolute_start_time"] = _iso_utc(base + timedelta(seconds=st))
             s["absolute_end_time"] = _iso_utc(base + timedelta(seconds=en))
+
+
+def _log_transcript_served(meeting_id, doc, t0: float) -> None:
+    """[PIPELINE] stage=transcript — a transcript read served (PG rows + live Redis merge)."""
+    try:
+        from .pipeline_log import pipeline_log
+
+        segs = doc.get("segments") if isinstance(doc, dict) else None
+        pipeline_log("transcript", meeting_id, action="served", segments=len(segs) if isinstance(segs, list) else 0,
+                     ms=int((time.monotonic() - t0) * 1000))
+    except Exception:  # noqa: BLE001 — logging never affects a read
+        pass
 
 
 def _segment_to_api(seg: dict) -> dict:
@@ -488,7 +501,10 @@ class SqlAlchemyTranscriptStore:
         # Session closed (transaction ended, connection returned to pool) BEFORE the Redis merge (#508).
         # The SELECT above constrains ``Meeting.user_id == user_id``, so a row reached through this
         # path is by construction the caller's own — the native-keyed read has no share branch.
-        return await self._merge_live_segments(pg, viewer_is_owner=True)
+        t0 = time.monotonic()
+        doc = await self._merge_live_segments(pg, viewer_is_owner=True)
+        _log_transcript_served(meeting.id, doc, t0)
+        return doc
 
     async def get_transcript_by_id(self, user_id, meeting_id, member_workspaces=None) -> Optional[dict]:
         """Exact-row transcript for ``meeting.id == meeting_id``, authorized by the SAME three-way rule as
@@ -523,7 +539,10 @@ class SqlAlchemyTranscriptStore:
         # Session closed (transaction ended, connection returned to pool) BEFORE the Redis merge (#508).
         # The response projection reuses branch (a) above — the SAME decision that authorized this
         # read decides which tier of the blob it may carry, so the two can never disagree.
-        return await self._merge_live_segments(pg, viewer_is_owner=is_owner)
+        t0 = time.monotonic()
+        doc = await self._merge_live_segments(pg, viewer_is_owner=is_owner)
+        _log_transcript_served(mid, doc, t0)
+        return doc
 
     async def list_meetings(self, user_id, *, status=None, platform=None, limit=None, offset=None,
                             member_workspaces=None, list_view=False, meeting_id=None, slim=False,

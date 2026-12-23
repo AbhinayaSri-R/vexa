@@ -24,6 +24,7 @@ import { createClient } from 'redis';
 import type { TranscriptSegment } from '../contracts.js';
 import type { ChatSendReport, TranscriptionProgressReport, TranscriptSink } from '../ports.js';
 import { makeLazyConnect } from './redis-lazy-connect.js';
+import { pipelineLog, preview } from '../pipeline-log.js';
 import { botReconnectStrategy, type BotRedisOptions } from './redis-terminal.js';
 
 /** The redis stream the collector consumes (durable transcript.v1 feed). */
@@ -118,10 +119,19 @@ export function createRedisTranscriptSink(opts: RedisTranscriptSinkOptions): Red
     const payload = JSON.stringify({
       type: 'transcription', meeting_id: meetingId, native_meeting_id: nativeMeetingId, segments: [segment],
     });
-    await client.xAdd(TRANSCRIPTION_STREAM, '*', { payload, ...entryAuth(token, payload) });
+    const t0 = Date.now();
+    const entryId = await client.xAdd(TRANSCRIPTION_STREAM, '*', { payload, ...entryAuth(token, payload) });
+    pipelineLog('redis_write', meetingId, {
+      speaker: segment.speaker, stream: TRANSCRIPTION_STREAM, entry: typeof entryId === 'string' ? entryId : undefined,
+      segment: segment.segment_id, bytes: payload.length, ms: Date.now() - t0,
+    });
 
     // Leg 2: live mutable channel → gateway → dashboard.
     await client.publish(channel, liveMessage);
+    pipelineLog('transcript', meetingId, {
+      speaker: segment.speaker, segment: segment.segment_id, channel, completed: segment.completed,
+      len: segment.text?.length ?? 0, text: preview(segment.text ?? ''),
+    });
   }
 
   /** Drop the withdrawn ids from every speaker's pending snapshot and report the keys that changed.

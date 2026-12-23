@@ -69,7 +69,7 @@ three modes: auto-detect (neither), one language (every window pinned), or a few
 restricted to the list; `language`, or the first entry, is the fallback). It is edited in three places,
 all through the same picker and mapping: Settings → Models stores the person's default
 (`PUT /user/transcription`, `""`/`[]` clear it back to the deployment's); both paste-a-link senders
-(`DropBotInline`, `MeetingsList`) carry an optional per-meeting override via `languageSpawnFields`, whose
+(`DropBotInline`, and `AddBotForm` in the Meetings hub's "+ Add") carry an optional per-meeting override via `languageSpawnFields`, whose
 "Default" sends nothing so the server resolves person → deployment → auto; and the live meeting header
 shows the row's `data.transcription_language` and lets the meeting's owner, or an owner/contributor of
 its bound workspace, switch it mid-meeting (`PUT /bots/{platform}/{native}/config`, the body replaces the

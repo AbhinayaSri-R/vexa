@@ -10,6 +10,7 @@
  */
 import { createDictationEngine, type DictationEngineOptions } from "./dictationEngine";
 import { encodeFlac } from "./flac";
+import { createStageMeter, pipelineLog } from "./pipelineLog";
 
 export interface SttWord { word: string; start: number; end: number }
 
@@ -47,34 +48,49 @@ export function micErrorMessage(e: unknown): string {
   return "The microphone couldn't start. Try again.";
 }
 
+let sttChunk = 0;   // windows sent from this tab, for the pipeline log
+
 /** POST one window to /api/stt as FLAC; `final` marks the window's last pass. */
-export async function transcribeWindow(pcm: Float32Array, prompt: string, language?: string): Promise<{ text: string; words: SttWord[] }> {
+export async function transcribeWindow(pcm: Float32Array, prompt: string, language?: string, id = "dict", final?: boolean): Promise<{ text: string; words: SttWord[] }> {
   const q = new URLSearchParams();
   if (prompt) q.set("prompt", prompt);
   if (language) q.set("language", language);
   const qs = q.toString();
-  const r = await fetch(`/api/stt${qs ? `?${qs}` : ""}`, { method: "POST", headers: { "Content-Type": "audio/flac" }, body: encodeFlac(pcm, SAMPLE_RATE).buffer as ArrayBuffer });
+  const chunk = ++sttChunk;
+  const t0 = Date.now();
+  const flac = encodeFlac(pcm, SAMPLE_RATE);
+  pipelineLog("flac", id, chunk, { inBytes: pcm.length * 4, outBytes: flac.byteLength, ms: Date.now() - t0, final });
+  pipelineLog("stt_send", id, chunk, { dest: "/api/stt", bytes: flac.byteLength, promptChars: prompt.length, final });
+  const t1 = Date.now();
+  const r = await fetch(`/api/stt${qs ? `?${qs}` : ""}`, { method: "POST", headers: { "Content-Type": "audio/flac", "x-pipeline-id": id, "x-pipeline-chunk": String(chunk) }, body: flac.buffer as ArrayBuffer });
   const d = (await r.json().catch(() => ({}))) as { text?: string; words?: SttWord[]; error?: string };
+  pipelineLog("stt_response", id, chunk, { status: r.status, ms: Date.now() - t1, textLen: (d.text ?? "").trim().length, words: d.words?.length ?? 0, final });
   if (!r.ok) throw new Error(d.error || `transcription failed (${r.status})`);
   return { text: (d.text ?? "").trim(), words: d.words ?? [] };
 }
 
 export async function startStreamingDictation(opts: StreamingDictationOptions = {}): Promise<StreamingDictation> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  const id = `dict-${Date.now().toString(36)}`;
   const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
+  pipelineLog("stream_received", id, 0, { source: "mic", sampleRate: ctx.sampleRate });
+  const pcmMeter = createStageMeter("pcm", () => id, () => ({ sampleRate: SAMPLE_RATE }));
   const source = ctx.createMediaStreamSource(stream);
   // 1024 frames ≈ 64 ms at 16 kHz: a short frame so the pause detector and the meter are prompt.
   const proc = ctx.createScriptProcessor(1024, 1, 1);
   let cancelled = false;   // after cancel, answers still in flight must not write into the box
   const engine = createDictationEngine({
-    transcribe: (pcm, prompt) => transcribeWindow(pcm, prompt, opts.language),
+    transcribe: (pcm, prompt, final) => transcribeWindow(pcm, prompt, opts.language, id, final),
+    id,
     onUpdate: (f, d) => { if (!cancelled) opts.onUpdate?.(f, d); },
     onError: (m) => opts.onError?.(m),
     sampleRate: SAMPLE_RATE,
     ...opts.engine,
   });
   proc.onaudioprocess = (e: AudioProcessingEvent) => {
-    const level = engine.feed(new Float32Array(e.inputBuffer.getChannelData(0)));  // copy — the buffer is reused
+    const frame = new Float32Array(e.inputBuffer.getChannelData(0));  // copy — the buffer is reused
+    pcmMeter.tick(frame.length, frame.length * 4);
+    const level = engine.feed(frame);
     opts.onLevel?.(Math.min(1, level * 8));
   };
   source.connect(proc);

@@ -21,6 +21,7 @@
 import { decodeAudioFrame } from '@vexa/capture-codec';
 import type { Invocation } from './config.js';
 import type { JoinDriver, Pipeline } from './ports.js';
+import { makeFrameMeter, pipelineLog } from './pipeline-log.js';
 
 /** One stream entry: a capture.v1 audio frame, the end of the note, or a keepalive (the person is
  *  still there — a paused note — so the idle timer starts again). */
@@ -71,11 +72,14 @@ export function createVoiceNoteSource(opts: VoiceNoteSourceOptions): VoiceNoteSo
   let stopping = false, drainDeadline = 0;
   let lastActivity = now();
   let loop: Promise<void> | null = null;
+  const meterReceived = makeFrameMeter('stream_received', () => 'voice-note', 1000, now);
+  const meterPcm = makeFrameMeter('pcm', () => 'voice-note', 1000, now);
 
   const consume = (e: StreamEntry): void => {
     lastId = e.id;
     if (e.end) {
       ended = true;
+      pipelineLog('notes', 'voice-note', { event: 'end_marker', frames, dropped, audioSec: +(samples / SAMPLE_RATE).toFixed(2) });
       opts.onEnd();
       return;
     }
@@ -84,6 +88,7 @@ export function createVoiceNoteSource(opts: VoiceNoteSourceOptions): VoiceNoteSo
       return;
     }
     const bytes = e.frame;
+    if (bytes) meterReceived(0, bytes.byteLength / 4, undefined);
     const decoded = bytes && bytes.byteLength >= 12
       ? decodeAudioFrame(bytes.buffer, bytes.byteOffset, bytes.byteLength)
       : null;
@@ -92,6 +97,7 @@ export function createVoiceNoteSource(opts: VoiceNoteSourceOptions): VoiceNoteSo
       log(`[bot] voice note: dropped entry ${e.id} (not a capture.v1 audio frame)`);
       return;
     }
+    meterPcm(0, decoded.samples.length);
     frames++;
     samples += decoded.samples.length;
     lastActivity = now();

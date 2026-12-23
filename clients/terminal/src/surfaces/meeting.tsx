@@ -627,7 +627,7 @@ function RailHeader({ label, count }: { label: string; count: number }) {
   );
 }
 
-function PlatformBadge({ platform }: { platform: string }) {
+export function PlatformBadge({ platform }: { platform: string }) {
   const p = platformMark(platform);
   return (
     <span title={p.name} aria-label={p.name} style={{
@@ -688,107 +688,16 @@ function MeetingsSections({ meetings, loaded }: { meetings: MeetingMock[]; loade
 // ── Meetings LIST (left) ─────────────────────────────────────────────────────────
 export function MeetingsList() {
   const layout = useService(LayoutServiceId);
-  // The rail shows the meetings in three sections (Live · Upcoming · Recorded) from the same store the
-  // Today page reads, plus its ACTIONS. Today still holds the day view (agenda by day, week pager).
-  const all = useLiveMeetings();                                 // real meetings (live + past) from agent-api
-  const allLoaded = useLiveMeetingsLoaded();                       // false = the list has not answered yet
-  const autoOpened = useRef(false);
-  useEffect(() => {                                                // a live meeting opens itself, once
-    const firstLive = all.find((m) => m.status === "live");
-    if (!autoOpened.current && firstLive) {
-      autoOpened.current = true;
-      layout.openTab(meetingTab(firstLive));
-    }
-  }, [all, layout]);
-  // 'add bot from URL': send OUR bot into a meeting; the watcher attaches the copilot once it transcribes
-  const [url, setUrl] = useState("");
-  const [sent, setSent] = useState<null | "sending" | "ok" | "err">(null);
-  const [errMsg, setErrMsg] = useState<string | null>(null);
-  const [denial, setDenial] = useState<ServiceDenialPresentation | null>(null);
-  const [language, setLanguage] = useState<LanguageChoice>(DEFAULT_CHOICE);
-  const addBot = async () => {
-    const u = url.trim();
-    if (!u || sent === "sending") return;
-    // Parse + validate the pasted link/id against the platform formats (mirrors join-form).
-    const parsed = parseMeetingInput(u, await getJitsiHosts());
-    if (!parsed) { setSent("err"); setErrMsg("That doesn't look like a Meet / Zoom / Teams / Jitsi link."); setDenial(null); setTimeout(() => setSent(null), 5000); return; }
-    // An unfinished language pick stays on screen with its own hint; the link and the pick are kept.
-    const languageProblem = choiceProblem(language);
-    if (languageProblem) { setSent("err"); setErrMsg(languageProblem); setDenial(null); return; }
-    setSent("sending"); setErrMsg(null); setDenial(null);
-    let refused = false;
-    try {
-      // POST /bots through the authed gateway proxy (X-API-Key injected server-side from the cookie token).
-      const r = await fetch("/api/bots", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ platform: parsed.platform, native_meeting_id: parsed.native_meeting_id, meeting_url: u, bot_name: defaultBotName(), ...languageSpawnFields(language) }),
-      });
-      if (r.ok) {
-        setSent("ok"); setUrl(""); setLanguage(DEFAULT_CHOICE);
-        // The list has no background poll, so force a re-fetch now and again as the bot
-        // transitions requested → joining → active (else the meeting only shows on reload).
-        refreshMeetings(); setTimeout(refreshMeetings, 2000); setTimeout(refreshMeetings, 6000);
-      } else {
-        // Surface the REAL reason, not a generic "bad link" (the cap/dup/auth cases are common).
-        setSent("err");
-        if (r.status === 429) { setErrMsg("You're at your meeting limit — stop one first."); }
-        else if (r.status === 409) { setErrMsg("That meeting already has a bot."); }
-        else if (r.status === 401) { setErrMsg("Not signed in — sign in and retry."); }
-        else {
-          // 403 service_not_allowed / 503 service_authority_unavailable are the deciding service
-          // refusing, not an access fault: they get their own words and their own fix.
-          const state = resolveJoinError(await readFailure(r));
-          if (state.kind === "denial") { setDenial(state.presentation); setErrMsg(null); refused = true; }
-          else setErrMsg(state.headline);
-        }
-      }
-    } catch { setSent("err"); setErrMsg("Couldn't reach the server."); }
-    // The transient flash clears itself; a denial panel is sticky until the next attempt — a
-    // paywall the user has to act on must not vanish on a 5s timer.
-    if (!refused) setTimeout(() => setSent(null), 5000);
-  };
+  // The meetings themselves (Live · Upcoming · Recorded), adding one (join now, plan for later, import) and the
+  // transcription language all live in the Meetings hub now: one place, not two. A live meeting no longer opens
+  // its own tab by itself; that was what kept pulling you back to the old meeting page.
+  const open = () => layout.openTab({ id: "meetings-hub", title: "Meetings hub", kind: "meetingsHub", params: {} });
   return (
     <div className="p-2">
-      <div className="pt-1_5 pr-1 pb-1_5 pl-1" style={{ display: "flex", alignItems: "center" }}>
-        <span className="vx-label vx-grow">Meetings</span>
-        {!minutesOnly() && <CalendarSyncButton />}
-      </div>
-      {/* MINUTES: meetings arrive by INVITATION — no paste-a-link, no bot button, no calendar
-          sync, no plan-a-meeting. The rail states the mechanism instead of offering workarounds. */}
-      {minutesOnly() ? (
-        <div className="pt-0 pr-2 pb-2 pl-2 t-xs c-3 lh-snug">
-          Invite the assistant&rsquo;s address to any calendar event — meetings appear here after
-          they happen.
-        </div>
-      ) : (
-      <div className="pt-0 pr-1 pb-2 pl-1">
-        <div style={{ display: "flex", gap: 6 }}>
-          <input value={url} onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void addBot(); }}
-            placeholder="Paste a meeting link (Meet / Zoom / Teams / Jitsi)…" className="bg-2 bd-strong r-md pt-1_5 pr-2 pb-1_5 pl-2 c-1 t-xs" style={{ flex: 1, minWidth: 0, outline: "none" }} />
-          <button onClick={() => void addBot()} disabled={!url.trim() || sent === "sending"} title="Send the Vexa bot to this meeting"
-            className="bd-none r-md pt-0 pr-2 pb-0 pl-2 t-xs fw-600" style={{ flex: "none", background: url.trim() ? "var(--accent)" : "var(--panel2)", color: url.trim() ? "var(--on-accent)" : "var(--t3)", cursor: url.trim() ? "pointer" : "default" }}>
-            {sent === "sending" ? "…" : "Add bot"}
-          </button>
-        </div>
-        <div style={{ marginTop: 6 }}><SpawnLanguagePicker value={language} onChange={setLanguage} disabled={sent === "sending"} /></div>
-        {sent === "ok" && <div style={{ fontSize: 11, color: "var(--green)", marginTop: 5, lineHeight: 1.4 }}>Bot sent — admit it in the meeting; it appears here once it starts transcribing.</div>}
-        {denial
-          ? <ServiceDenialPanel presentation={denial} onRetry={() => void addBot()} />
-          : sent === "err" && <div className="t-xs c-danger mt-1 lh-snug">{errMsg ?? "Couldn't send."}</div>}
-        <div className="mt-2">
-          <PlanMeetingButton />
-          <CalendarSyncButton variant="row" />
-          <ImportMeetingButton />
-        </div>
-      </div>
-      )}
-      <MeetingsSections meetings={all} loaded={allLoaded} />
-      {/* The day view (agenda by day, week pager) renders in the center (Today). */}
-      <button onClick={() => layout.openTab({ id: "today", title: "Today", kind: "today", params: {} })}
-        className="bg-none bd-none pt-2 pr-2 pb-2 pl-2 t-xs c-3 lh-snug" style={{ display: "block", width: "100%", textAlign: "left", cursor: "pointer" }}
+      <button onClick={open} className="bg-none bd-none pt-2 pr-2 pb-2 pl-2 t-xs c-3 lh-snug"
+        style={{ display: "block", width: "100%", textAlign: "left", cursor: "pointer" }}
         onMouseEnter={(e) => (e.currentTarget.style.color = "var(--t2)")} onMouseLeave={(e) => (e.currentTarget.style.color = "var(--t3)")}>
-        {all.length === 0 && allLoaded ? (minutesOnly() ? "No meetings yet — they arrive by invitation" : "No meetings yet — paste a Meet link above, or open Today →") : "Open Today →"}
+        Your meetings, adding a meeting and the per-meeting chat are in the Meetings hub →
       </button>
     </div>
   );
@@ -989,8 +898,9 @@ function MeetingTab({ params }: TabProps) {
   return CanvasView ? <CanvasView key={requestedMeetingId} id={`meeting-view:${requestedMeetingId}`} params={{ meetingId: requestedMeetingId }} active /> : null;
 }
 
-registerList({ id: "meetings", label: "Meetings", icon: "cal", order: 20, component: MeetingsList,
-  // clicking Meetings opens the user's DAY in the center (design-spec meeting-lifecycle-v2, W2)
-  centerTab: { id: "today", title: "Today", kind: "today", params: {} } });
+registerList({ id: "meetings", label: "Meetings hub", icon: "cal", order: 20, component: MeetingsList,
+  // one Meetings entry: clicking it opens the Meetings hub in the center (the list below stays the quick
+  // access: add a bot, plan a meeting, live / upcoming / recorded). The user's day is still the "Today" tab.
+  centerTab: { id: "meetings-hub", title: "Meetings hub", kind: "meetingsHub", params: {} } });
 registerTab("meeting", MeetingTab);
 registerCommand({ id: "meeting.openLive", title: "Open live meeting", run: ({ container }) => { const m = liveMeetingsNow()[0]; if (m) container.get(LayoutServiceId).openTab(meetingTab(m)); } });

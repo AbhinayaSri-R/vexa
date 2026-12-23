@@ -115,7 +115,9 @@ function RoutinesLeft() {
 }
 
 // Agent surface — absent in meetings-only mode (NEXT_PUBLIC_TERMINAL_MODE=meetings).
-if (!reducedMode()) {
-  registerTab("routines", RoutinesBoard);
-  registerList({ id: "routines", label: "Routines", icon: "zap", order: 40, component: RoutinesLeft });
-}
+// DISABLED in the frontend for now: no "Routines" item in the left rail and no board tab.
+// Re-enable by uncommenting this block (the components and /api/routines client are untouched).
+// if (!reducedMode()) {
+//   registerTab("routines", RoutinesBoard);
+//   registerList({ id: "routines", label: "Routines", icon: "zap", order: 40, component: RoutinesLeft });
+// }

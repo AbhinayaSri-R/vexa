@@ -14,6 +14,7 @@
 import { detectMeeting, isMixedHost, MeetingRef } from './meeting';
 import { resolveEndpoints } from './endpoints';
 import { encodeAudioFrame, encodeEvent, encodeRecordingChunk } from '@vexa/capture-codec';
+import { createStageMeter, pipelineLog } from './pipeline-log';
 import { type CaptureStatus, isActive, onFrameObserved, noSignalCheck } from './capture-liveness';
 
 interface SessionState {
@@ -162,6 +163,7 @@ async function startCaptureForTab(tabId: number, url: string, meetingRef?: Meeti
       const msg = JSON.parse(typeof ev.data === 'string' ? ev.data : '');
       if (msg.type === 'ready') {
         state.meetingId = msg.meeting_id;
+        pipelineLog('stream_received', msg.meeting_id ?? 'pending', 0, { event: 'ingest-ready', platform: state.platform ?? '' });
         // P21: connected + capture begun, but NO frame yet → 'starting', not 'capturing'.
         // The first observed audio frame (sendAudio) earns 'capturing'; the watchdog flips
         // to 'no-signal' if none arrives — so the panel can't show "Listening" over silence.
@@ -279,6 +281,7 @@ async function stopCapture(): Promise<void> {
   broadcastStatus();
   shipTelemetry('session-stop');
   trackFrames.clear();
+  recvMeters.clear(); sendMeters.clear();
   lastSpeakerMap = {};
   for (const k of Object.keys(pageDiags)) delete pageDiags[k];
 }
@@ -294,11 +297,22 @@ function sendAudio(index: number, pcm: number[], speakerName?: string): void {
   const t = trackFrames.get(index) || { frames: 0, lastAt: 0 };
   t.frames++; t.lastAt = Date.now();
   trackFrames.set(index, t);
+  let recv = recvMeters.get(index);
+  if (!recv) {
+    recv = createStageMeter('stream_received', () => state.meetingId ?? 'pending', () => ({ index, sampleRate: 16000 }));
+    sendMeters.set(index, createStageMeter('stt_send', () => state.meetingId ?? 'pending', () => ({ index, dest: 'ingest-ws' })));
+    recvMeters.set(index, recv);
+  }
+  recv.tick(pcm.length, pcm.length * 4);
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
   // capture.v1 wire codec — capture-time stamped HERE (pre-network), never at receipt.
   // speakerName (gmeet glow, bound at the source) rides on the frame when present.
-  ws.send(encodeAudioFrame(index, Date.now(), Float32Array.from(pcm), speakerName));
+  const frame = encodeAudioFrame(index, Date.now(), Float32Array.from(pcm), speakerName);
+  ws.send(frame);
+  sendMeters.get(index)?.tick(pcm.length, frame.byteLength);
 }
+const recvMeters = new Map<number, ReturnType<typeof createStageMeter>>();
+const sendMeters = new Map<number, ReturnType<typeof createStageMeter>>();
 
 // Relay one recording.v1 chunk (offscreen tee) over the ingest WS. The frame is
 // ALREADY a capture-codec REC1 frame (encoded offscreen) — relay it as bytes; the

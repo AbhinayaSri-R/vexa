@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchDurableTranscript, useLiveMeetings } from "../../surfaces/liveMeetings";
 import { meetingPhase, type MeetingMock } from "../../surfaces/meetingModel";
 import { displayTitle, usePostprocessTitles } from "../../surfaces/postprocess";
+import { railSections } from "../../surfaces/railSections";
 import { speechActivity, type Activity } from "./activity";
 import { MeetingChat } from "./MeetingChat";
 import { MeetingDetail } from "./MeetingDetail";
@@ -17,6 +18,7 @@ import type { LineFocus } from "./TranscriptView";
 import { useMeetingDetail } from "./useMeeting";
 import { KINDS, guessKind, readKind, writeKind, type MeetingKind } from "./meetingType";
 import "./meetingsHub.css";
+import { AddMeeting } from "./AddMeeting";
 
 type Info = { activity: Activity | null; speakers: string[]; lines: number };
 
@@ -77,12 +79,19 @@ function Avatars({ names }: { names: string[] }) {
   );
 }
 
+const SECTIONS = [
+  { key: "live", label: "Live", empty: "" },
+  { key: "upcoming", label: "Upcoming", empty: "Nothing scheduled. Use + Add to plan a meeting." },
+  { key: "recorded", label: "Recorded", empty: "No recordings yet." },
+] as const;
+
 /** `?meeting=3` opens that meeting's detail directly (a shareable, reloadable address). */
 function meetingFromUrl(): string | null {
   try { return new URLSearchParams(window.location.search).get("meeting"); } catch { return null; }
 }
 
-export function MeetingsHub() {
+/** `embedded`: shown as a Workbench tab: no page navigation column, fills its tab, leaves the address bar alone. */
+export function MeetingsHub({ embedded = false }: { embedded?: boolean } = {}) {
   const meetings = useLiveMeetings();
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -110,6 +119,8 @@ export function MeetingsHub() {
     return q ? rows.filter((m) => displayTitle(m, titles[m.id]).toLowerCase().includes(q)) : rows;
   }, [rows, query, titles]);
 
+  // Live · Upcoming · Recorded: the same split the Terminal's own list used (railSections), over what the search kept.
+  const sections = useMemo(() => railSections(shown), [shown]);
   const selected = rows.find((m) => m.id === selectedId) ?? null;
   useEffect(() => {
     if (wanted.current) {                                               // a deep link wins, once it can be resolved
@@ -122,8 +133,9 @@ export function MeetingsHub() {
 
   // keep the address in step with what is open
   useEffect(() => {
+    if (embedded) return; // a tab does not own the address bar
     try { window.history.replaceState(null, "", open && selectedId ? `?meeting=${encodeURIComponent(selectedId)}` : window.location.pathname); } catch { /* an address bar we cannot touch */ }
-  }, [open, selectedId]);
+  }, [open, selectedId, embedded]);
 
   // Participants and the activity bars come from each meeting's transcript, read one at a time.
   const previewIds = rows.slice(0, MAX_PREVIEWED).map((m) => m.id).join(",");
@@ -175,14 +187,16 @@ export function MeetingsHub() {
     : "";
 
   return (
-    <div className="hub">
-      <nav className="hub-nav" aria-label="Main">
-        <div className="hub-brand"><span className="hub-logo">V</span>Vexa Terminal</div>
-        <a className="hub-link" href="/">Terminal</a>
-        <span className="hub-link on" aria-current="page">Meetings</span>
-      </nav>
+    <div className={embedded ? "hub hub-embedded" : "hub"}>
+      {!embedded && (
+        <nav className="hub-nav" aria-label="Main">
+          <div className="hub-brand"><span className="hub-logo">V</span>Vexa Terminal</div>
+          <a className="hub-link" href="/">Terminal</a>
+          <span className="hub-link on" aria-current="page">Meetings</span>
+        </nav>
+      )}
 
-      <section className="hub-main" aria-label={open ? "Meeting detail" : "Recorded meetings"}>
+      <section className="hub-main" aria-label={open ? "Meeting detail" : "Meetings"}>
         {open && selected ? (
           <MeetingDetail key={selected.id} meeting={selected} title={titleOf(selected)} meta={meta} view={view}
             focus={focus} onFocusDone={() => setFocus(null)} onBack={() => { setOpen(false); setFocus(null); }} />
@@ -191,32 +205,48 @@ export function MeetingsHub() {
             <div className="hub-top">
               <input className="hub-search" type="search" placeholder="Search meetings" value={query}
                 onChange={(e) => setQuery(e.target.value)} aria-label="Search meetings" />
-              <span className="hub-count">{rows.length} meeting{rows.length === 1 ? "" : "s"}</span>
+              <div>
+                <span className="hub-count">{rows.length} meeting{rows.length === 1 ? "" : "s"}</span>
+                <AddMeeting />
+              </div>
             </div>
-            <h1 className="hub-h1">Recorded Meetings</h1>
-            <ul className="hub-feed">
-              {shown.length === 0 && <li className="hub-empty">{rows.length ? "No meeting matches that search." : "No meetings yet. Send a bot into a call from the Terminal and it will appear here."}</li>}
-              {shown.map((m) => {
-                const inf = info[m.id];
-                const dur = durationLabel(runSeconds(m, inf));
-                return (
-                  <li key={m.id}>
-                    <button type="button" className={`hub-row${m.id === selectedId ? " on" : ""}`}
-                      onClick={() => { setSelectedId(m.id); setOpen(meetingPhase(m) === "post" && m.status !== "live"); setFocus(null); }}>
-                      <div className="hub-row-text">
-                        <span className="hub-title">{titleOf(m)}</span>
-                        <span className="hub-meta">
-                          {[dateLabel(atOf(m)), timeLabel(atOf(m)), dur].filter(Boolean).join(" · ")}
-                          {m.status === "live" && <b className="hub-live">live</b>}
-                        </span>
-                      </div>
-                      <Avatars names={inf?.speakers ?? []} />
-                      <Wave bars={inf?.activity?.bars} />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+            <h1 className="hub-h1">Meetings</h1>
+            {shown.length === 0 && <p className="hub-empty">{rows.length ? "No meeting matches that search." : "No meetings yet. Use + Add to send a bot into a call or plan one."}</p>}
+            {SECTIONS.map(({ key, label, empty }) => {
+              const list = sections[key];
+              if (key === "live" && !list.length) return null;                 // no live meeting: no empty Live heading
+              if (!list.length && query.trim()) return null;                   // a search shows only what matched
+              return (
+                <div key={key} className="hub-sec">
+                  <h2 className="hub-h2">{label}<span className="hub-n">{list.length}</span></h2>
+                  <ul className="hub-feed">
+                    {!list.length && <li className="hub-empty">{empty}</li>}
+                    {list.map((m) => {
+                      const inf = info[m.id];
+                      const upcoming = key === "upcoming";
+                      const dur = upcoming ? "" : durationLabel(runSeconds(m, inf));
+                      return (
+                        <li key={m.id}>
+                          <button type="button" className={`hub-row${m.id === selectedId ? " on" : ""}`}
+                            onClick={() => { setSelectedId(m.id); setOpen(meetingPhase(m) === "post" && m.status !== "live"); setFocus(null); }}>
+                            <div className="hub-row-text">
+                              <span className="hub-title">{titleOf(m)}</span>
+                              <span className="hub-meta">
+                                {[dateLabel(atOf(m)), timeLabel(atOf(m)), dur].filter(Boolean).join(" · ")}
+                                {m.status === "live" && <b className="hub-live">live</b>}
+                                {upcoming && <b className="hub-sched">scheduled</b>}
+                              </span>
+                            </div>
+                            {!upcoming && <Avatars names={inf?.speakers ?? []} />}
+                            {!upcoming && <Wave bars={inf?.activity?.bars} />}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              );
+            })}
           </>
         )}
       </section>

@@ -30,6 +30,7 @@ import {
   createPcmCaptureNode,
 } from '@vexa/gmeet-capture';
 import { onHost } from './meeting';
+import { createStageMeter, pipelineLog } from './pipeline-log';
 import { createZoomSpeakers, ZoomSpeakers, createZoomChat, ZoomChat } from '@vexa/zoom-capture';
 import { createTeamsSpeakers, TeamsSpeakers, createTeamsChat, TeamsChat } from '@vexa/teams-capture';
 import { createRecordingTap, type RecordingTap } from '@vexa/record-chunker';
@@ -187,6 +188,9 @@ import { createRecordingTap, type RecordingTap } from '@vexa/record-chunker';
     try {
       micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const ctx = new AudioContext({ sampleRate: TARGET_SAMPLE_RATE });
+      pipelineLog('stream_received', 'mic', 0, { source: 'mic', index: MIC_INDEX, sampleRate: ctx.sampleRate });
+      const micPcm = createStageMeter('pcm', () => 'mic', () => ({ index: MIC_INDEX, sampleRate: TARGET_SAMPLE_RATE }));
+      let micSpoke = false;
       const source = ctx.createMediaStreamSource(micStream);
       // AudioWorklet (audio-thread) — the deprecated ScriptProcessor duplicated
       // mic buffers under main-thread load (the captured-audio stutter).
@@ -194,7 +198,11 @@ import { createRecordingTap, type RecordingTap } from '@vexa/record-chunker';
         if (!running) return;
         let maxVal = 0;
         for (let i = 0; i < data.length; i++) { const a = Math.abs(data[i]); if (a > maxVal) maxVal = a; }
-        if (maxVal > 0.005 && isCurrent()) post('audio', { index: MIC_INDEX, pcm: Array.from(data) });
+        if (maxVal > 0.005 && isCurrent()) {
+          if (!micSpoke) { micSpoke = true; pipelineLog('speech_start', 'mic', 0, { index: MIC_INDEX, peak: maxVal.toFixed(3) }); }
+          micPcm.tick(data.length, data.length * 4);
+          post('audio', { index: MIC_INDEX, pcm: Array.from(data) });
+        }
       });
       source.connect(node);
       node.connect(ctx.destination);
@@ -225,6 +233,7 @@ import { createRecordingTap, type RecordingTap } from '@vexa/record-chunker';
     // for them. (Teams Web does expose per-participant WebRTC tracks, but we
     // deliberately do NOT use them — Teams follows Zoom's mixed path exactly.)
     if (onHost(location.hostname, 'meet.google.com')) {
+      const gmeetPcm = new Map<number, ReturnType<typeof createStageMeter>>();
       gmeetCapture = createGmeetCapture({
         log: (m) => console.log(`${TAG} ${m}`),
         // Name this channel by PER-CHANNEL correlation: the tile whose glow ONSET
@@ -238,6 +247,13 @@ import { createRecordingTap, type RecordingTap } from '@vexa/record-chunker';
           // global glow that leaks across channels).
           let peak = 0; for (let i = 0; i < pcm.length; i++) { const a = Math.abs(pcm[i]); if (a > peak) peak = a; }
           const speakerName = channelBinder.nameForChannel(index, Date.now(), peak);
+          let m = gmeetPcm.get(index);
+          if (!m) {
+            m = createStageMeter('pcm', () => `gmeet-${index}`, () => ({ index, sampleRate: TARGET_SAMPLE_RATE }));
+            pipelineLog('stream_received', `gmeet-${index}`, 0, { source: 'participant', index });
+            gmeetPcm.set(index, m);
+          }
+          m.tick(pcm.length, pcm.length * 4);
           post('audio', { index, pcm: Array.from(pcm), speakerName });
         },
       });

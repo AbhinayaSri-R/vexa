@@ -81,6 +81,10 @@ body {
   --dv-tabs-container-scrollbar-color: var(--line2);
 }
 
+/* The left rail is the navigation: the center shows ONE page at a time, with no tab strip above it.
+ * (Dockview still tracks panels internally — opening an item from the rail focuses/replaces its page.) */
+.dockview-theme-abyss .dv-tabs-and-actions-container { display: none; }
+
 /* cmdk command palette (headless — we style its data-attributes) */
 [cmdk-input] {
   width: 100%;

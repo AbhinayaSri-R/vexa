@@ -46,6 +46,7 @@ import type { BotRecordingSink } from './recording.js';
 import type { TelemetrySink } from './ports.js';
 import type { RemoteAudioActivityTap } from './aloneness.js';
 import { createTtsPlayback } from './tts-playback.js';
+import { makeFrameMeter } from './pipeline-log.js';
 import { writeBackSession } from './session-writeback.js';
 import { restoreSession } from './session-restore.js';
 import { guardMeetingNavigation, meetingNavigationPolicy, pinMeetingHostArgs, type NavigationGuard } from './meeting-navigation.js';
@@ -766,8 +767,14 @@ export async function startCaptureBridge(
   // The page serializes PCM as a plain number[] (Array.from(Float32Array)); we restore the
   // Float32Array and stamp the capture time if the page didn't supply one (production stamps
   // Date.now() on the Node side — index.ts:1598–1605).
+  // [PIPELINE] stage logs: first frame per channel, then one aggregate line per second (never per frame).
+  const pipelineId = (): number | undefined => inv.meeting_id;
+  const meterReceived = makeFrameMeter('stream_received', pipelineId);
+  const meterPcm = makeFrameMeter('pcm', pipelineId);
   const onPerSpeakerAudio = (speakerIndex: number, samples: number[], tsMs?: number): void => {
+    meterReceived(speakerIndex, samples.length);
     const pcm = new Float32Array(samples);
+    meterPcm(speakerIndex, pcm.length);
     const ts = tsMs ?? Date.now();
     observeRemoteAudio(pcm);
     tee(speakerIndex, pcm, ts);                                 // O-TEL-1: tap BEFORE the pipeline
@@ -780,7 +787,9 @@ export async function startCaptureBridge(
   };
   // gmeet: the v1 producer stamps the glow name page-side; this named variant carries it through.
   const onNamedAudio = (channel: number, glowName: string | undefined, samples: number[], tsMs?: number): void => {
+    meterReceived(channel, samples.length, glowName);
     const pcm = new Float32Array(samples);
+    meterPcm(channel, pcm.length, glowName);
     const ts = tsMs ?? Date.now();
     observeRemoteAudio(pcm);
     tee(channel, pcm, ts, glowName);                            // O-TEL-1: tap BEFORE the pipeline

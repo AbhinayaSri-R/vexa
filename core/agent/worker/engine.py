@@ -3442,6 +3442,8 @@ def serve(stream: _Stream, *, out_topic: str, in_topic: str, turn: TurnFn, start
             # same number the budget was measured against.
             stream.xadd(out_topic, {"event": json.dumps(
                 {"type": "turn-complete", "turn_id": turn_id, "steps": tool_calls})})
+            log.info("[PIPELINE] stage=notes src=backend id=%s steps=%s writeback=%s topic=%s",
+                     turn_id, tool_calls, run_writeback, out_topic)
 
         if not run_writeback:
             # THE FAST PATH — no thread, no lock, no deferral: this is nearly every turn.

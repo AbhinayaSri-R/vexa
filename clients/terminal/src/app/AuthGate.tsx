@@ -119,6 +119,10 @@ export function gateVerdict(input: {
   return input.adminExists ? "open" : "claim";
 }
 
+/** How long the page-load session probe keeps asking through a network fault or a 5xx (8 × 1.5 s). */
+const ME_PROBE_RETRIES = 8;
+const ME_PROBE_RETRY_MS = 1500;
+
 export function AuthGate({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<Status>("checking");
   const [providers, setProviders] = useState<Providers>({ google: false, microsoft: false, oidc: null });
@@ -176,18 +180,31 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     let active = true;
     setNotice(takeSigninError());
     // The session probe also carries what to call the subject on the claim screen.
-    fetch("/api/auth/me", { cache: "no-store" })
-      .then(async (r) => {
-        const body = r.ok ? ((await r.json().catch(() => ({}))) as { user?: { id?: string | null; email?: string | null } }) : {};
-        if (!active) return;
-        // Stored browser state is this account's alone: another account's open workspace, pending
-        // meeting or layout is never applied. A switch of account reloads before anything renders,
-        // so nothing read under the previous account survives into this one.
-        if (r.ok && adoptAccount(body.user?.id ?? null) === "changed") { window.location.reload(); return; }
-        setStatus(r.ok ? "in" : "out");
-        setSubjectEmail(body.user?.email ?? null);
-      })
-      .catch(() => active && setStatus("out"));
+    // Only a 401 says "not signed in". A network fault or a 5xx (the server restarting, a hot reload,
+    // a proxy blinking) says nothing about the session, so the probe asks again for a few seconds
+    // before it gives up — a page reloaded mid-restart must not land on the sign-in card.
+    let retry: number | undefined;
+    const probe = (attempt: number) => {
+      const again = () => { retry = window.setTimeout(() => probe(attempt + 1), ME_PROBE_RETRY_MS); };
+      fetch("/api/auth/me", { cache: "no-store" })
+        .then(async (r) => {
+          if (!active) return;
+          if (!r.ok && r.status !== 401 && attempt < ME_PROBE_RETRIES) { again(); return; }
+          const body = r.ok ? ((await r.json().catch(() => ({}))) as { user?: { id?: string | null; email?: string | null } }) : {};
+          if (!active) return;
+          // Stored browser state is this account's alone: another account's open workspace, pending
+          // meeting or layout is never applied. A switch of account reloads before anything renders,
+          // so nothing read under the previous account survives into this one.
+          if (r.ok && adoptAccount(body.user?.id ?? null) === "changed") { window.location.reload(); return; }
+          setStatus(r.ok ? "in" : "out");
+          setSubjectEmail(body.user?.email ?? null);
+        })
+        .catch(() => {
+          if (!active) return;
+          if (attempt < ME_PROBE_RETRIES) again(); else setStatus("out");
+        });
+    };
+    probe(0);
     // NextAuth lists configured providers here; absent/failed → just no OAuth buttons.
     fetch("/api/auth/providers", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : {}))
@@ -209,7 +226,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
       // state. Not marking it settled would hold the blank screen forever on an unreachable server,
       // which is the lockout this whole gate is written to avoid.
       .catch(() => active && setInstanceProbed(true));
-    return () => { active = false; };
+    return () => { active = false; window.clearTimeout(retry); };
   }, []);
 
   /** Where the door should put them: the deeplink they were on when the session died, else where

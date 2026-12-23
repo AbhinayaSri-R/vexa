@@ -12,6 +12,7 @@
 import { NextResponse } from "next/server";
 import { resolveApiKey } from "../proxyAuth";
 import { sttEndpoint } from "./endpoint";
+import { pipelineLog } from "../../../ui-kit/pipelineLog";
 
 export const runtime = "nodejs";
 
@@ -53,19 +54,29 @@ export async function POST(req: Request): Promise<NextResponse> {
   const token = process.env.TRANSCRIPTION_SERVICE_TOKEN;
   if (token) headers.Authorization = `Bearer ${token}`;
 
+  // [PIPELINE] correlation: the client names the session and window (headers are optional).
+  const pid = (req.headers.get("x-pipeline-id") ?? "dict").slice(0, 40);
+  const pchunk = Number(req.headers.get("x-pipeline-chunk")) || 0;
+  let upstreamHost = "";
+  try { upstreamHost = new URL(endpoint).host; } catch { /* log without a host */ }
+  const t0 = Date.now();
+  pipelineLog("stt_send", pid, pchunk, { upstream: upstreamHost, bytes: wav.byteLength, format: flac ? "flac" : "wav", side: "server" });
   try {
     const r = await fetch(endpoint, { method: "POST", headers, body: form, signal: AbortSignal.timeout(30000) });
     if (!r.ok) {
       const detail = await r.text().catch(() => "");
+      pipelineLog("stt_response", pid, pchunk, { status: r.status, ms: Date.now() - t0, side: "server" });
       return NextResponse.json({ error: `Transcription failed (${r.status})`, detail: detail.slice(0, 300) }, { status: 502 });
     }
     const data = (await r.json()) as { text?: string; segments?: UpstreamSegment[] };
     const words = (data.segments ?? []).flatMap((s) => s.words ?? [])
       .filter((w) => typeof w.word === "string")
       .map((w) => ({ word: w.word as string, start: w.start ?? 0, end: w.end ?? 0 }));
+    pipelineLog("stt_response", pid, pchunk, { status: r.status, ms: Date.now() - t0, textLen: (data.text ?? "").trim().length, words: words.length, side: "server" });
     return NextResponse.json({ text: (data.text ?? "").trim(), words });
   } catch (err) {
     const timeout = err instanceof Error && err.name === "TimeoutError";
+    pipelineLog("stt_response", pid, pchunk, { status: 502, ms: Date.now() - t0, error: timeout ? "timeout" : "unreachable", side: "server" });
     return NextResponse.json({ error: timeout ? "Transcription timed out" : "Transcription unreachable" }, { status: 502 });
   }
 }

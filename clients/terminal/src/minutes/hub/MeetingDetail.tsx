@@ -10,17 +10,59 @@ import type { MeetingMock } from "../../surfaces/meetingModel";
 import { usePostprocess } from "../../surfaces/postprocess";
 import { seekMeeting, useMeetingPlayback } from "../meetingPlayback";
 import { AudioBar } from "./AudioBar";
-import { canSeek, seekTarget } from "./detailModel";
+import { canSeek, seekTarget, type DetailSpeaker } from "./detailModel";
 import { ActionItemRow, Section, ppStatusNote } from "./PostprocessCard";
 import { SpeakerList } from "./SpeakerList";
 import { TranscriptView, type LineFocus } from "./TranscriptView";
 import type { DetailView } from "./useMeeting";
 
-type Tab = "summary" | "keypoints" | "actions" | "outcomes" | "followup" | "transcript";
+type Tab = "summary" | "keypoints" | "actions" | "outcomes" | "followup" | "transcript" | "members";
 const TABS: { id: Tab; label: string }[] = [
   { id: "summary", label: "Summary" }, { id: "keypoints", label: "Key points" }, { id: "actions", label: "Action items" },
   { id: "outcomes", label: "Outcomes" }, { id: "followup", label: "Follow-up" }, { id: "transcript", label: "Transcript" },
+  { id: "members", label: "Members" },
 ];
+
+const PARTSTAT: Record<string, string> = { accepted: "accepted", declined: "declined", tentative: "maybe", needsaction: "no reply" };
+
+/** Who this meeting involved, from three honest sources: the calendar invite (`attendees`), the people the
+ *  bot saw in the room (`participants`), and whoever actually spoke (the transcript's speakers, renamable). */
+function MembersPanel({ meeting, speakers, onRename }: {
+  meeting: MeetingMock; speakers: DetailSpeaker[]; onRename: (original: string, display: string | null) => Promise<string | null>;
+}) {
+  const invited = meeting.attendees ?? [];
+  const invitedKeys = new Set(invited.flatMap((a) => [a.email.toLowerCase(), (a.name ?? "").toLowerCase()]).filter(Boolean));
+  const inRoom = (meeting.participants ?? []).filter((p) => !invitedKeys.has((p.email ?? "").toLowerCase()) && !invitedKeys.has(p.name.toLowerCase()));
+  if (!invited.length && !inRoom.length && !speakers.length) return <p className="hub-dim">No members are recorded for this meeting.</p>;
+  return (
+    <>
+      {invited.length > 0 && (
+        <section className="hub-spk" aria-label="Invited">
+          <h4>Invited</h4>
+          <ul>{invited.map((a) => (
+            <li key={a.email}>
+              <span className="hub-spk-name">{a.name || a.email}</span>
+              {a.name && <em className="hub-spk-orig">{a.email}</em>}
+              {a.partstat && <span className="hub-spk-n">{PARTSTAT[a.partstat.toLowerCase()] ?? a.partstat.toLowerCase()}</span>}
+            </li>
+          ))}</ul>
+        </section>
+      )}
+      {inRoom.length > 0 && (
+        <section className="hub-spk" aria-label="In the meeting">
+          <h4>In the meeting</h4>
+          <ul>{inRoom.map((p) => (
+            <li key={`${p.email ?? ""}:${p.name}`}>
+              <span className="hub-spk-name">{p.name}</span>
+              {p.role && <span className="hub-spk-n">{p.role}</span>}
+            </li>
+          ))}</ul>
+        </section>
+      )}
+      <SpeakerList speakers={speakers} onRename={onRename} />
+    </>
+  );
+}
 
 export function MeetingDetail({ meeting, title, meta, view, focus, onFocusDone, onBack }: {
   meeting: MeetingMock; title: string; meta: string; view: DetailView;
@@ -97,7 +139,8 @@ export function MeetingDetail({ meeting, title, meta, view, focus, onFocusDone, 
               <TranscriptView meetingId={meeting.id} lines={view.detail!.lines} audio={audio} focus={flash} />
             </>
           )}
-          {(done || pp?.status === "failed" || pp?.status === "skipped") && tab !== "transcript" && (
+          {tab === "members" && <MembersPanel meeting={meeting} speakers={view.detail!.speakers} onRename={view.rename} />}
+          {(done || pp?.status === "failed" || pp?.status === "skipped") && tab !== "transcript" && tab !== "members" && (
             <p className="hub-pp-redo"><button type="button" className="hub-sum-redo" disabled={busy} onClick={() => void retry()}>{pp?.status === "failed" ? "Try again" : "Regenerate"}</button></p>
           )}
           {ppError && pp && <p className="hub-err">{ppError}</p>}

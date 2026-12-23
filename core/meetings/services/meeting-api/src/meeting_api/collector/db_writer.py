@@ -255,6 +255,13 @@ async def flush_meeting_segments(
             except Exception:  # noqa: BLE001 — best-effort re-arm; the original error matters more
                 pass
             raise
+        try:
+            from .pipeline_log import pipeline_log, throttled
+            if throttled(f"flush:{meeting_id}"):
+                pipeline_log("transcript", meeting_id, action="persisted_to_db", segments=len(batch),
+                             hash=hash_key)
+        except Exception:  # noqa: BLE001 — logging never affects the flush
+            pass
     if done_fields:
         await redis_c.hdel(hash_key, *done_fields)
     remaining = await redis_c.hlen(hash_key)

@@ -232,6 +232,8 @@ export class TranscriptionClient {
     let format = this.audioFormat;
     let body = this.encode(audioData, format);
     let timeoutMs = this.timeoutFor(audioSec, body.length);
+    log(`[PIPELINE] stage=${format === 'flac' ? 'flac' : 'pcm'} src=bot id=unknown chunk=${requestId} ` +
+        `format=${format} inBytes=${audioData.length * 4} outBytes=${body.length} audioSec=${audioSec.toFixed(2)} sampleRate=${this.sampleRate}`);
 
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
       try {
@@ -246,7 +248,13 @@ export class TranscriptionClient {
         const release = await this.gate.acquire();
         let result: TranscriptionResult;
         try {
+          const sentAt = Date.now();
+          log(`[PIPELINE] stage=stt_send src=bot id=unknown chunk=${requestId} bytes=${body.length} audioSec=${audioSec.toFixed(2)} ` +
+              `attempt=${attempt + 1} lang=${language ?? 'auto'}`);
           result = await this.sendRequest(body, language, prompt, timeoutMs, format, audioSec);
+          const text = (result.text ?? '').replace(/\s+/g, ' ').trim();
+          log(`[PIPELINE] stage=stt_response src=bot id=unknown chunk=${requestId} ms=${Date.now() - sentAt} ` +
+              `segments=${result.segments.length} len=${text.length} preview=${JSON.stringify(text.length > 40 ? text.slice(0, 40) + '…' : text)}`);
         } finally {
           release();
         }

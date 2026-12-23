@@ -34,6 +34,7 @@ from typing import Optional
 
 from . import segment_entry
 from .chat import chat_channel, chat_frame, is_chat
+from .pipeline_log import lag_ms, pipeline_log, preview, throttled
 from .ports import RedisBus, TranscriptStore
 
 # Stream / consumer-group defaults (parent ``collector/config.py``).
@@ -222,6 +223,10 @@ def _verify_entry(fields: dict) -> bool:
     # Both sides are ASCII hex by now; compared as bytes, as compare_digest requires for anything else.
     signed = hmac.compare_digest(expected.encode("ascii"), sig.encode("ascii"))
     return signed and meeting_id == token_meeting
+
+
+def segments_hash_key_name(meeting_id: int) -> str:
+    return f"meeting:{meeting_id}:segments"
 
 
 def _log_refused(message_id: str) -> None:
@@ -457,13 +462,23 @@ async def ingest(store: TranscriptStore, redis: RedisBus, message: dict) -> int:
         # native id still rides in the wire payload for DISPLAY. Empty-text segments are skipped.
         stream = _transcript_stream(meeting_id)
         wire_uid = native_id or str(meeting_id)
+        fed = 0
         for seg in persisted:
             if not (seg.get("text") or "").strip():
                 continue
             try:
                 await redis.xadd(stream, _to_native_wire(wire_uid, seg))
+                fed += 1
             except Exception as e:  # noqa: BLE001 — best-effort; persistence already succeeded
                 _log_publish_failure(meeting_id, e)
+
+        if throttled(f"ingest:{meeting_id}"):
+            last = persisted[-1]
+            pipeline_log("redis_write", meeting_id, segments=len(persisted), confirmed=len(confirmed),
+                         pending=len(pending), hash=segments_hash_key_name(meeting_id),
+                         feed_stream=stream, feed_entries=fed, mutable_channel=_mutable_channel(meeting_id))
+            pipeline_log("transcript", meeting_id, segment=last.get("segment_id"), speaker=speaker or None,
+                         chars=len(last.get("text") or ""), text=preview(last.get("text")))
 
     return len(persisted)
 
@@ -483,6 +498,9 @@ async def consume_segments(
     batch = await redis.read_segments(group=group, consumer=consumer, stream=stream, count=count)
     total = 0
     acked: list[str] = []
+    if batch and throttled("consume"):
+        pipeline_log("redis_read", "-", stream=stream, group=group, entries=len(batch),
+                     first_id=batch[0][0], lag_ms=lag_ms(batch[0][0]))
     for message_id, fields in batch:
         if _admitted(fields):
             total += await ingest(store, redis, fields)

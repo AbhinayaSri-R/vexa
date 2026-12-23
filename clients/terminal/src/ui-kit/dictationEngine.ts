@@ -16,6 +16,7 @@
  * after it is shown next.
  */
 import { HALLUCINATION_PHRASES } from "./dictationHallucinations";
+import { pipelineLog, preview } from "./pipelineLog";
 
 const PHRASES = new Set(HALLUCINATION_PHRASES.map((p) => p.replace(/[.!?…\s]+$/u, "")));
 const key = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}']+/gu, "");
@@ -69,6 +70,8 @@ export interface DictationEngineOptions {
   /** RMS at or above which a frame is speech. */
   speechRms?: number;
   now?: () => number;
+  /** Session id carried on the [PIPELINE] log lines. */
+  id?: string;
 }
 
 export interface DictationEngine {
@@ -129,6 +132,7 @@ export function createDictationEngine(o: DictationEngineOptions): DictationEngin
   let committedAt = 0;           // sample index of the last commit(); audio before it is done with
   let context = "";              // committed text, kept only as the STT prompt's left context
   let stopped = false;
+  const id = o.id ?? "dict";
 
   const slice = (from: number, to: number): Float32Array => {
     const out = new Float32Array(Math.max(0, to - from));
@@ -183,6 +187,7 @@ export function createDictationEngine(o: DictationEngineOptions): DictationEngin
     windowStart = to;              // later drafts start after this window
     sentUpTo = to;
     acceptedSeq = ++seq;           // every draft still in flight is now stale
+    const mineSeq = seq;
     voicedSinceFinal = false;
     if (!windowVoiced(from, to)) { draft = ""; publish(); return Promise.resolve(); }
     // Sent at once (finals run in parallel), appended in order: each waits for the one before it.
@@ -201,6 +206,7 @@ export function createDictationEngine(o: DictationEngineOptions): DictationEngin
       const text = await answer;
       if (to <= committedAt) return;   // this window's text already left the composer
       finalText = join(finalText, text);
+      pipelineLog("transcript", id, mineSeq, { kind: "final", textLen: text.length, totalLen: finalText.length, preview: preview(text) });
       if (windowStart === to) draft = "";
       publish();
     });
@@ -218,6 +224,7 @@ export function createDictationEngine(o: DictationEngineOptions): DictationEngin
       const voiced = level >= Math.max(speechRms, Math.min(4 * noiseFloor(), 0.03));   // loud is always speech
       chunks.push({ pcm, voiced });
       total += pcm.length;
+      if (voiced && !voicedSinceFinal) pipelineLog("speech_start", id, seq + 1, { rms: level.toFixed(4), atSample: total });
       if (voiced) { lastVoicedEnd = total; quietSince = null; voicedSinceFinal = true; }
       else if (quietSince === null) quietSince = now();
       return level;

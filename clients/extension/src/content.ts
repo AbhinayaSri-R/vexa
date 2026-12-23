@@ -11,7 +11,11 @@
 
 import { detectMeeting, onHost } from './meeting';
 
+import { createStageMeter } from './pipeline-log';
+
 const VEXA = '[vexa-content]';
+// inpage → background relay: first frame, then one aggregated line per second (all channels).
+const relayMeter = createStageMeter('stream_received', () => 'content-relay', () => ({ hop: 'content' }));
 
 // The capture loop (inpage.ts) is registered as a MAIN-world content script in
 // the manifest, so Chrome injects it directly (bypassing Google Meet's page CSP
@@ -31,6 +35,7 @@ window.addEventListener('message', (event) => {
     case 'audio':
       // Forward one per-speaker PCM chunk to the background WebSocket.
       // speakerName = the glow name bound at the source (gmeet); undefined otherwise.
+      relayMeter.tick(data.pcm?.length ?? 0, (data.pcm?.length ?? 0) * 4);
       chrome.runtime.sendMessage({ type: 'audio', index: data.index, pcm: data.pcm, speakerName: data.speakerName });
       break;
     case 'speakers':

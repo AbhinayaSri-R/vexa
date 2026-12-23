@@ -1,0 +1,15 @@
+services:
+  groq-stt-proxy:
+    build: .
+    ports:
+      - "127.0.0.1:8090:8090"
+    environment:
+      GROQ_API_KEY: ${GROQ_API_KEY:?set GROQ_API_KEY}
+      PROXY_TOKEN: ${PROXY_TOKEN:?set PROXY_TOKEN}
+      GROQ_STT_MODEL: ${GROQ_STT_MODEL:-whisper-large-v3-turbo}
+    volumes:
+      - groq-usage:/data
+    restart: unless-stopped
+
+volumes:
+  groq-usage:

@@ -13,6 +13,7 @@ Env:
 """
 import hmac
 import os
+import time
 from typing import Optional
 
 import httpx
@@ -91,6 +92,7 @@ async def transcribe(
         flush=True,
     )
     sarvam_model = model if model.startswith("saaras") else DEFAULT_MODEL
+    t0 = time.monotonic()
 
     async with httpx.AsyncClient(timeout=60) as client:
         r = await client.post(
@@ -104,6 +106,11 @@ async def transcribe(
             },
         )
 
+    print(
+        f"[PIPELINE] stage=stt_response src=backend id={x_meeting_id or '-'} status={r.status_code} "
+        f"in_bytes={len(audio)} ms={int((time.monotonic() - t0) * 1000)}",
+        flush=True,
+    )
     if r.status_code != 200:
         # Pass status + Retry-After through so the bot's retry/back-off classifies it correctly.
         headers = {k: v for k, v in r.headers.items() if k.lower() == "retry-after"}
@@ -129,6 +136,11 @@ async def transcribe(
     print(
         f"[sarvam] in_bytes={len(audio)} asked_lang={language} -> lang={lang_code} "
         f"text_len={len(text)} has_ts={bool(words)} segs={len(segments)} dur={duration}",
+        flush=True,
+    )
+    print(
+        f"[PIPELINE] stage=stt_response src=backend id={x_meeting_id or '-'} parsed=1 chars={len(text)} "
+        f"segments={len(segments)} dur={duration} preview={text[:40]!r}",
         flush=True,
     )
     out = {

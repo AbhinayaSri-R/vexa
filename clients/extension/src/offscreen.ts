@@ -14,6 +14,7 @@ import { createPcmCaptureNode } from '@vexa/gmeet-capture';
 import { createMixedAudioCapture, type MixedAudioCapture } from '@vexa/mixed-capture-core';
 import { createRecordingTap, type RecordingTap } from '@vexa/record-chunker';
 import { encodeRecordingChunk, type RecordingFormat } from '@vexa/capture-codec';
+import { createStageMeter, pipelineLog } from './pipeline-log';
 
 const MIC_INDEX = 1000;
 // The PCM AudioWorklet shipped as a web_accessible_resource (build.mjs emits it
@@ -46,6 +47,9 @@ async function start(): Promise<{ ok: boolean; error?: string }> {
     return { ok: false, error: err.name || String(err) };
   }
   ctx = new AudioContext({ sampleRate: TARGET_SAMPLE_RATE });
+  pipelineLog('stream_received', 'mic', 0, { source: 'mic', index: MIC_INDEX, sampleRate: ctx.sampleRate });
+  const micPcm = createStageMeter('pcm', () => 'mic', () => ({ index: MIC_INDEX, sampleRate: TARGET_SAMPLE_RATE }));
+  let micSpoke = false;
   const source = ctx.createMediaStreamSource(stream);
   // AudioWorklet (audio-thread) — the deprecated ScriptProcessor duplicated mic
   // buffers under load (the captured-audio stutter).
@@ -53,6 +57,8 @@ async function start(): Promise<{ ok: boolean; error?: string }> {
     let maxVal = 0;
     for (let i = 0; i < data.length; i++) { const a = Math.abs(data[i]); if (a > maxVal) maxVal = a; }
     if (maxVal > 0.005) {
+      if (!micSpoke) { micSpoke = true; pipelineLog('speech_start', 'mic', 0, { index: MIC_INDEX, peak: maxVal.toFixed(3) }); }
+      micPcm.tick(data.length, data.length * 4);
       chrome.runtime.sendMessage({ type: 'audio', index: MIC_INDEX, pcm: Array.from(data) }).catch(() => { /* ws gone */ });
     }
   }, PCM_WORKLET_URL);
@@ -94,8 +100,11 @@ async function startTab(streamId: string): Promise<{ ok: boolean; error?: string
   // @vexa/mixed-capture-core: 16 kHz PCM for transcription + native-rate re-play so
   // the user keeps hearing the tab (tab capture otherwise mutes it). Re-play lives
   // in the module so bot + extension share one fix.
+  pipelineLog('stream_received', 'tab', 0, { source: 'tab', index: TAB_INDEX });
+  const tabPcm = createStageMeter('pcm', () => 'tab', () => ({ index: TAB_INDEX, sampleRate: TARGET_SAMPLE_RATE }));
   try {
     tabCapture = await createMixedAudioCapture(tabStream!, (pcm) => {
+      tabPcm.tick(pcm.length, pcm.length * 4);
       chrome.runtime.sendMessage({ type: 'audio', index: TAB_INDEX, pcm: Array.from(pcm) }).catch(() => { /* ws gone */ });
     }, { sampleRate: TARGET_SAMPLE_RATE, log: (m) => console.log(`[vexa-offscreen] tab ${m}`) });
   } catch (err: any) {

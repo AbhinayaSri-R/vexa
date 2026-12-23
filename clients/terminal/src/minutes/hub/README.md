@@ -7,6 +7,7 @@ belongs to the selected meeting.
 |---|---|
 | `MeetingsHub.tsx` | the page: nav · feed or detail · chat. Reads `useLiveMeetings` for the feed. `?meeting=ID` opens a meeting directly. |
 | `MeetingDetail.tsx` | the detail view: the player, then Summary · Key points · Action items · Outcomes · Follow-up · Transcript |
+| `AddMeeting.tsx` | the one place to add a meeting: "+ Add" with Join now (paste a link, send the bot, pick the language), Plan for later (title, time, optional link) and Import |
 | `AudioBar.tsx` | the Terminal's own `RecordingPlayer` with the speed control (0.75x to 2x); no recording means a message, not a broken player |
 | `TranscriptView.tsx` | timed lines; the current line is highlighted and followed; a click seeks the audio |
 | `SpeakerList.tsx` | the speakers, with a display-only rename |
@@ -30,5 +31,9 @@ belongs to the selected meeting.
 - **No broken controls.** No recording: no player. A time after the end of the audio (a recording can be shorter
   than the meeting): not clickable. No transcript: a message.
 - Colours go through `--hub-*` variables (the palette guard forbids hex inside rules).
+
+It is shown two ways: the full page `/meetings-hub`, and as a **Workbench tab** (`surfaces/meetingsHub.tsx`, opened from the
+sidebar's "Meetings hub" button) with `<MeetingsHub embedded />`: no navigation column, the tab's height, and the address bar
+left alone.
 
 See [`__tests__/`](__tests__/README.md).

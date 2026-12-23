@@ -19,7 +19,6 @@ import { CommandPalette } from "./CommandPalette";
 import { OpsNotice } from "./OpsNotice";
 import { registry } from "../contributions";
 import { Icon } from "../ui-kit";
-import { MeetingsHubLink } from "../minutes/MeetingsHubLink";
 import { updatesBadge, markUpdatesSeen, updatesSeenTs } from "../surfaces/updatesBadge";
 import { readActiveSet, readWorkspaceGit } from "../data/workspaceApi";
 import { ContextMenu, copyText } from "../ui-kit/ContextMenu";
@@ -200,8 +199,6 @@ function LeftPane() {
             )}
           </button>
         ))}
-        {/* the Meetings hub: a full page of its own (feed + per-meeting Copilot), not a tab of this workbench */}
-        <MeetingsHubLink style={seg(false)}><Icon name="cal" size={13} />Meetings hub ↗</MeetingsHubLink>
       </div>
       <div style={{ flex: 1, overflowY: "auto", minHeight: 0 }}>{Comp && <Comp />}</div>
       <UserProfile />
@@ -523,9 +520,10 @@ export function Workbench() {
     const revealCenter = () => { if (!meetOnly && layout.store.getState().activeList === "sessions") layout.setActiveList("files"); };
     // plain fresh landing → the Meetings day: the Meetings list + the Today tab (its onboarding cards
     // are the first-run hand-off). Replaces the old own-README chat-only onboarding.
+    // The landing is the Meetings hub. The old "Today" page is still one click away (its tab, "Open Today").
     const showDay = () => {
       layout.setActiveList("meetings");
-      layout.openTab({ id: "today", title: "Today", kind: "today", params: {} });
+      layout.openTab({ id: "meetings-hub", title: "Meetings hub", kind: "meetingsHub", params: {} });
     };
     const openMeeting = (mid: string, reveal: boolean) => {
       if (reveal && !meetOnly) layout.setActiveList("meetings");
@@ -549,7 +547,7 @@ export function Workbench() {
       case "meeting-and-workspace": openMeeting(plan.meetingId, false); pinReadme(plan.slug, !!acceptedSlug); break;  // README pinned last → focused
       case "meeting":               openMeeting(plan.meetingId, true); break;
       case "workspace-readme":      pinReadme(plan.slug, !!acceptedSlug); break;  // accepted invite → force Knowledge open
-      case "live-meeting":          openMeeting(plan.meetingId, true); break;
+      case "live-meeting":          showDay(); break;  // a live meeting is listed in the hub; it does not take the screen over
       case "own-day":               showDay(); break;
       case "noop":                  break;
     }
@@ -579,7 +577,10 @@ export function Workbench() {
           const centerHasContent = !chatOnly && activeTab != null;
           const showLeft = !leftCollapsed && tier === "full";
           const showCenter = !chatOnly && (tier !== "single" || centerHasContent || meetOnly);
-          const showRight = !meetOnly && (tier === "single"
+          // The Meetings hub tab has its own per-meeting chat, so the workspace agent's rail steps aside there
+          // (hidden, not unmounted: its conversation is kept for when you switch tabs).
+          const hubOpen = !chatOnly && activeTab?.kind === "meetingsHub";
+          const showRight = !meetOnly && !hubOpen && (tier === "single"
             ? !(showCenter)                                   // ¼-width: exactly one pane
             : (chatOnly || !rightCollapsed));
           return (

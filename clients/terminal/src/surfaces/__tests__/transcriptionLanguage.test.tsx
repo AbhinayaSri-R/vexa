@@ -14,7 +14,7 @@ import {
   settingToChoice, summarizeLanguage, LanguageSwitchError, type LanguageChoice,
 } from "../transcriptionLanguage";
 import { MeetingsOnboarding } from "../meetingsOnboarding";
-import { MeetingsList } from "../meeting";
+import { AddBotForm } from "../AddBotForm";
 import { TranscriptionLanguageSettings } from "../TranscriptionLanguagePicker";
 
 const choice = (c: Partial<LanguageChoice>): LanguageChoice => ({ ...DEFAULT_CHOICE, ...c });
@@ -102,7 +102,7 @@ const LINK = "https://meet.google.com/abc-defg-hij";
 
 describe.each([
   ["first-run card (DropBotInline)", () => render(<MeetingsOnboarding variant="slim" />), "Send bot"],
-  ["meetings rail (MeetingsList.addBot)", () => render(<MeetingsList />), "Add bot"],
+  ["hub + Add, Join now (AddBotForm)", () => render(<AddBotForm />), "Add bot"],
 ])("%s", (_name, mount, sendLabel) => {
   it("sends no language fields by default", async () => {
     const posts = stubBots();

@@ -1167,6 +1167,7 @@ function DocTab({ id, params }: TabProps) {
   // retargeted from OUTSIDE (preview swap, layout restore) → a different doc: reset history
   useEffect(() => { setNav((n) => (n.stack[n.idx] === docked ? n : { stack: [docked], idx: 0 })); }, [docked]);
   const [content, setContent] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);  // last read failure (cleared on the next good read)
   const [updated, setUpdated] = useState(false);           // the file changed under us (a member's push)
   const [showDiff, setShowDiff] = useState(false);
   const [diff, setDiff] = useState<string | null>(null);
@@ -1176,22 +1177,33 @@ function DocTab({ id, params }: TabProps) {
   useEffect(() => {
     setContent(null); setUpdated(false); setShowDiff(false); setDiff(null); prevRef.current = null;
     scroller.current?.scrollTo(0, 0);
-    void readFile(path, slug).then((c) => { prevRef.current = c; setContent(c); });
+    setLoadError(null);
+    let live = true;  // a slow read for a doc we've since left must not land on the new one
+    void readFile(path, slug)
+      .then((c) => { if (!live) return; prevRef.current = c; setContent(c); })
+      .catch((e: unknown) => { if (live) setLoadError(presentError(e).headline); });  // fail-loud (P18): shown in the pane, never an unhandled rejection
+    return () => { live = false; };
   }, [path, slug]);
   // LIVE: poll the file while open so an OPEN doc auto-reloads when a member's agent updates it — folks
   // see updates without reopening. A real content change flags the "updated" banner (→ view exact lines).
   useEffect(() => {
+    let live = true;
     const reload = () => {
       if (document.hidden) return;
-      void readFile(path, slug).then((c) => {
-        if (prevRef.current !== null && prevRef.current !== c) setUpdated(true);
-        prevRef.current = c;
-        setContent(c);
-      });
+      void readFile(path, slug)
+        .then((c) => {
+          if (!live) return;
+          if (prevRef.current !== null && prevRef.current !== c) setUpdated(true);
+          prevRef.current = c;
+          setContent(c);
+          setLoadError(null);
+        })
+        // A failed poll keeps the last good content on screen and surfaces the reason; the next tick retries.
+        .catch((e: unknown) => { if (live) setLoadError(presentError(e).headline); });
     };
     const iv = setInterval(reload, 5000);
     window.addEventListener("focus", reload);
-    return () => { clearInterval(iv); window.removeEventListener("focus", reload); };
+    return () => { live = false; clearInterval(iv); window.removeEventListener("focus", reload); };
   }, [path, slug]);
   // Exact lines changed: the diff of the most recent commit that touched THIS file.
   const loadDiff = () => {
@@ -1259,8 +1271,9 @@ function DocTab({ id, params }: TabProps) {
           {showDiff && (diff === null || diff === ""
             ? <div className="t-xs c-3 mb-2">loading changes…</div>
             : <div className="mb-3"><DiffView text={diff} /></div>)}
+          {loadError && <div role="alert" className="mb-2 pt-1 pr-2 pb-1 pl-2 t-xs c-danger bg-2 bd-danger r-md">⚠ Couldn’t load this page — {loadError}</div>}
           {fm.length > 0 && <FrontmatterCard fm={fm} />}
-          <div className="t-md c-1 lh-normal">{content === null ? "loading…" : <MdxDoc>{body}</MdxDoc>}</div>
+          <div className="t-md c-1 lh-normal">{content === null ? (loadError ? "" : "loading…") : <MdxDoc>{body}</MdxDoc>}</div>
         </div>
       </div>
     </DocMetaContext.Provider>
@@ -1272,11 +1285,14 @@ function DocTab({ id, params }: TabProps) {
 // shows meetings AND the knowledge the meetings produce. Only chat stays out. In MINUTES the
 // list is the product's primary navigation, named for what it holds: rooms — a room IS its
 // README. The doc TAB KIND is what composed deep-links (?view=file:...) open beside a meeting.
-registerList({
-  id: "files",
-  label: minutesOnly() ? "Groups" : "Knowledge",
-  icon: minutesOnly() ? "folder" : "panel",
-  order: minutesOnly() ? 10 : 30,
-  component: FilesList,
-});
+// DISABLED in the frontend for now: no "Knowledge" item in the left rail (the workspace switcher and
+// the manage hub live inside it). Re-enable by uncommenting this block. The "doc" tab kind stays
+// registered so page links from Chat / deep-links still open.
+// registerList({
+//   id: "files",
+//   label: minutesOnly() ? "Groups" : "Knowledge",
+//   icon: minutesOnly() ? "folder" : "panel",
+//   order: minutesOnly() ? 10 : 30,
+//   component: FilesList,
+// });
 registerTab("doc", DocTab);
